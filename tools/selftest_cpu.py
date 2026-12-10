@@ -1050,7 +1050,7 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
     default_q = default_joint_pos_for_names(CANONICAL_JOINTS, "cpu")
     cmd = CommandLib.eval_suite_b2w(device="cpu", z_stand=Z_STAND_DEFAULT)
     mdp = MDP(spec, cmd, default_q=default_q, cfg=RewardCfg(), terrain=t_eval)
-    assert mdp.state_dim == 41 and mdp.wm_out_dim == 40 and mdp.obs_dim == 50 and mdp.xi_dim == 10
+    assert mdp.state_dim == 41 and mdp.wm_out_dim == 40 and mdp.obs_dim == 52 and mdp.xi_dim == 10
 
     K, Hh, HZ, B = 10, 8, 6, 8
     G = CMD_DIM * K
