@@ -66,9 +66,10 @@ ACTION_SCALE_LEG = 0.30
 ACTION_SCALE_WHEEL = 12.0
 ACTION_CLIP = 3.0
 
-# Nominal standing and reset heights [m] (default pose thigh=0.8, calf=-1.5 gives z_touch=0.6244 m)
+# Nominal standing and reset heights [m] (default pose thigh=0.8, calf=-1.5 gives z_touch=0.6244 m;
+# z_reset >= 0.63 guarantees +5.6 mm wheel-above-ground spawn clearance on hfield/trimesh terrains)
 Z_STAND_DEFAULT = 0.56
-Z_RESET_DEFAULT = 0.58
+Z_RESET_DEFAULT = 0.63
 
 # Route-2 hybrid turning: gentle diagonal trot stepping during in-place pivot (|vx| ~ 0, |wz| > 0.2)
 PIVOT_STEP_FREQ = 1.6        # Hz

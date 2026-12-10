@@ -101,7 +101,7 @@ parser.add_argument("--scan_delay_max", type=int, default=3, help="Max perceptio
 
 # B2-W geometry, commands, terrain, actuators
 parser.add_argument("--z_stand", type=float, default=0.56, help="Target nominal standing height [m]")
-parser.add_argument("--z_reset", type=float, default=0.58, help="Spawn/reset root height [m] (matches z_stand closely)")
+parser.add_argument("--z_reset", type=float, default=0.63, help="Spawn/reset root height [m] (>=0.63 clears z_touch=0.6244 m)")
 parser.add_argument("--settle_steps", type=int, default=0, help="Optional passive settle diagnostic steps")
 parser.add_argument("--lin_vel_x", type=float, nargs=2, default=(-1.0, 1.2))
 parser.add_argument("--ang_vel_z", type=float, nargs=2, default=(-1.2, 1.2))

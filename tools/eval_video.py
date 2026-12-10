@@ -256,7 +256,7 @@ def main() -> None:
         ck = torch.load(args.ckpt, map_location=dev, weights_only=False)
         meta = ck.get("args", {})
         z_stand = float(args.z_stand if args.z_stand is not None else ck.get("z_stand", Z_STAND_DEFAULT))
-        z_reset = float(ck.get("z_reset", meta.get("z_reset", Z_RESET_DEFAULT)))
+        z_reset = max(float(ck.get("z_reset", meta.get("z_reset", Z_RESET_DEFAULT))), 0.63)
         kp_hip = float(ck.get("kp_hip", meta.get("kp_hip", KP_HIP)))
         kd_hip = float(ck.get("kd_hip", meta.get("kd_hip", KD_HIP)))
         kp_thigh = float(ck.get("kp_thigh", meta.get("kp_thigh", KP_THIGH)))

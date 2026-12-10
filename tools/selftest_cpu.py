@@ -362,7 +362,7 @@ def test_spec_terrain_command_numpy() -> None:
 
     # Spec constants & to_meta()
     assert b2w_spec.SIM_DT == 0.005 and b2w_spec.DECIMATION == 4 and abs(b2w_spec.CONTROL_DT - 0.02) < 1e-9
-    assert b2w_spec.Z_STAND_DEFAULT == 0.56 and b2w_spec.Z_RESET_DEFAULT == 0.58
+    assert b2w_spec.Z_STAND_DEFAULT == 0.56 and b2w_spec.Z_RESET_DEFAULT == 0.63
     assert b2w_spec.PIVOT_STEP_FREQ == 1.6 and b2w_spec.PIVOT_STEP_HEIGHT == 0.045
     assert (b2w_spec.KP_HIP, b2w_spec.KD_HIP, b2w_spec.KP_THIGH, b2w_spec.KD_THIGH, b2w_spec.KP_CALF, b2w_spec.KD_CALF) == (
         200.0, 5.0, 150.0, 4.0, 150.0, 4.0

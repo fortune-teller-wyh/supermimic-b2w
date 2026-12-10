@@ -135,7 +135,7 @@ if [[ "${SKIP_TRAIN}" -eq 0 ]]; then
     --w_bias_max 0.04 \
     --const_goal_frac 0.30 \
     --z_stand 0.56 \
-    --z_reset 0.58 \
+    --z_reset 0.63 \
     --lin_vel_x -1.0 1.2 \
     --ang_vel_z -1.2 1.2 \
     --hip_action_scale 0.12 \

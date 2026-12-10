@@ -64,7 +64,7 @@ EFFORT_LIMIT_BY_TYPE: dict[str, float] = {"hip": 200.0, "thigh": 200.0, "calf": 
 DEFAULT_JOINT_POS_BY_TYPE: dict[str, float] = {"hip": 0.0, "thigh": 0.8, "calf": -1.5, "foot": 0.0}
 DEFAULT_BACK_OFFSET: tuple[float, float, float] = (0.1635, 0.0, 0.1198)  # Future Kinova Gen3 mount
 Z_STAND_DEFAULT: float = 0.56
-Z_RESET_DEFAULT: float = 0.58
+Z_RESET_DEFAULT: float = 0.63
 TERM_HEIGHT_DEFAULT: float = 0.30
 PIVOT_STEP_FREQ: float = 1.6
 PIVOT_STEP_HEIGHT: float = 0.045
@@ -1503,7 +1503,8 @@ class B2WMuJoCoEnv:
         lidar_seed: int | None = None,
     ) -> None:
         h0 = self.terrain.max_footprint_height(x0, y0) if self.terrain is not None else 0.0
-        zr = float(self.runner.z_reset if z_reset is None else z_reset)
+        # Enforce wheel-clearance floor (>=0.63 m > z_touch=0.6244 m) so wheels never spawn underground in hfield
+        zr = max(float(self.runner.z_reset if z_reset is None else z_reset), 0.63)
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[0] = float(x0)
         self.data.qpos[1] = float(y0)
