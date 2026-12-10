@@ -62,55 +62,57 @@ Every inertial, kinematic offset, actuator bound, and collider was cross-audited
 
 ### Reference SHA-256 Checksums — URDF Visual Meshes (`b2w_urdf/meshes/`, 17 files, 79.42 MiB)
 
-| File | Size (bytes) | SHA-256 |
-| --- | ---: | --- |
-| `base_link.dae` | 71,748,384 | `d08d36f15e5da4d48b4f8bb2b57d13e7e4e006bc79fe39a142bab95b6ea2cf4b` |
-| `FL_hip.dae` | 247,529 | `f73ea3b0690942ad26f29e37d8fa153d84050477beb0e1ca0788df900fcb8142` |
-| `FL_thigh.dae` | 776,884 | `4a44a9ae1aad0c1666b373835782bdabb76730d0f7a7c80380d955ec98a385b6` |
-| `FL_calf.dae` | 926,162 | `cf4dae4597684c197b5def5c40078e3b51a7c1da2f56485f1dafd6943fa962d4` |
-| `FL_foot.dae` | 962,149 | `bdc72fd044c33e74df5584dd377c4aca8cbd7c11d415da2dd0d27387f869c538` |
-| `FR_hip.dae` | 247,640 | `06980e669857f6a96a26be09ddbb83e1f17d94402ffb05677c907a5c67feb2c7` |
-| `FR_thigh.dae` | 776,928 | `3a35e2cd088bb886dc7d181eb51df64cb9ea1553b88867cba9bdb9492b196ccd` |
-| `FR_calf.dae` | 900,315 | `9a25536958da92fd9a18eac178bd569ae97725c42af9ea1915ae25d3d5240b0d` |
-| `FR_foot.dae` | 928,244 | `de8388327b9ecd0b022b1d9b1d3e617fce402a33cf6b22697c8bb2cd76d0298d` |
-| `RL_hip.dae` | 244,024 | `68d92085b787fce9dc0b2b8bf17b736a495cb14d182ce10d7004b3259db2fb42` |
-| `RL_thigh.dae` | 776,297 | `fcc47c4b24c4aa47e243158a64664c01752fe620d463ee95104c06d82a0a89cc` |
-| `RL_calf.dae` | 926,162 | `cf4dae4597684c197b5def5c40078e3b51a7c1da2f56485f1dafd6943fa962d4` |
-| `RL_foot.dae` | 962,149 | `56f9a187a365be3e27ccfa43d0d8a5620ac8d3fb9b74811a75c76b9992a708eb` |
-| `RR_hip.dae` | 245,203 | `4978221ef20418eb05d22f7692808286be2c2120b83bd5dc58169d0c36204075` |
-| `RR_thigh.dae` | 776,569 | `057c7c299aaa27c7ede7b8c5179c298f59124cdc4cf50f97636c2df21cd1f8db` |
-| `RR_calf.dae` | 900,315 | `9a25536958da92fd9a18eac178bd569ae97725c42af9ea1915ae25d3d5240b0d` |
-| `RR_foot.dae` | 928,244 | `1efbcda0413574a8903bde0ecb24727921d77ffb20a2f5bdb7376f7c10a1c572` |
+> Text meshes (`.dae`, `.obj`) are verified using canonical LF-normalized SHA-256 digests so verification is identical across Linux/macOS (`LF`) and Windows `git core.autocrlf=true` (`CRLF`). Binary `.STL` meshes are hashed raw.
 
-### Reference SHA-256 Checksums — MJCF Visual Meshes (`b2w_mjcf/assets/`, 28 files, 32.13 MiB)
-
-| File | Size (bytes) | SHA-256 |
+| File | LF Size (bytes) | Canonical LF SHA-256 |
 | --- | ---: | --- |
-| `base_link.obj` | 17,157,328 | `b8eb8598b1a3ac8d42020fde4202b0cda505ae9e89f977be5408de63e7b5d138` |
-| `logo_left.obj` | 280,832 | `695e824930ac28828cdb723a4fc15e323c9f9ffc84fd5caa465806bf0a75f896` |
-| `logo_right.obj` | 281,671 | `e044dd85cb16c6eb51f3f42bad9b935049b63d7070b760d18638364204ec590a` |
-| `unitree_ladar.obj` | 9,571 | `d4d1db2eb911cad09a8509afa6f15d5b167251d66b79f46e7c13cc7ea04afe6c` |
-| `f_dc_link.obj` | 3,117 | `20ecdec2d7ed95c9fb75acf6b24b84fd1dc25f1b52fc08a13ae5b4bdf2e65074` |
-| `r_dc_link.obj` | 3,045 | `cc9c25a320191caf59acd808ae60a3f5e1b5fe588b1ce1f04b95987233ba3a02` |
-| `f_oc_link.obj` | 7,923 | `3e0f1e3ced2dbf0803906fb9b67ad9c471cbcacfbf760b00844947d85800063c` |
-| `r_oc_link.obj` | 8,007 | `5d3b6fc9442d38e537b85a383ce7cc9c091c48968f4ff53b65cc79678f900d93` |
-| `FL_hip.obj` | 173,759 | `1167328d99acc0058c0550bf5f00f9711fc81a91e1ecfe0204e5ef1133b07874` |
-| `FL_thigh.obj` | 676,566 | `397dbf439a4f5c9d79a646d2db732b05d5232b2614bbc1ee934ce084ad104fd2` |
-| `FL_thigh_protect.obj` | 420,218 | `4e30789b1f8d038e877d209274921adc33a7dbb47c1d0fe9bd3612129353f9af` |
+| `base_link.dae` | 71,748,110 | `f5c0b686a93270e77a9edc7145f922b6e8e4bfc5c818ca92e9edad0d954c183a` |
+| `FL_hip.dae` | 247,428 | `6eb84fd0647ae86aed557c8ec12e44c502a56ca892e061b6924f44ff4bbcac58` |
+| `FL_thigh.dae` | 776,753 | `8dc0be62ea3ac04d1de915026b693d9ec0801c88c01bd211ceeeb171554dc681` |
+| `FL_calf.dae` | 926,062 | `e5656785b3981ae2fe325e8a76ff7538724b29a7e71b9359fedd5239218f413b` |
+| `FL_foot.dae` | 962,049 | `1d84b9d1deb3225a6aac7154ff4a78d6e33faa7d98c7ee93a6977c6a94bb1ef6` |
+| `FR_hip.dae` | 247,539 | `8ba46a2ddf23416ecf9508e9d78958287a59e7df352b47b6c4ec23b880f3b7db` |
+| `FR_thigh.dae` | 776,797 | `8c26c85c53944ef8b41f8044575eb86843711fdebe898e9eb3ed26d028a74447` |
+| `FR_calf.dae` | 900,212 | `8b7e1d19a828147a24fe5d0ede135e27b9da4ab0268bf985069d3932c5a00878` |
+| `FR_foot.dae` | 928,144 | `52035b4913e82932f47526b1346e64c4e0fd2c52373b3259fec1f6b3acaba5ce` |
+| `RL_hip.dae` | 243,923 | `f33ee7ffbc6ecd236ac9344962bd4c4f94610faed98d4f28b1e39d00e1134368` |
+| `RL_thigh.dae` | 776,166 | `339ad86ed96c0b5fd6ec31071b22ecef09f9a5186f2093f37fae766a27301736` |
+| `RL_calf.dae` | 926,062 | `e5656785b3981ae2fe325e8a76ff7538724b29a7e71b9359fedd5239218f413b` |
+| `RL_foot.dae` | 962,049 | `9fe492ffdbedbb5626d4a086f5de3d775ddcfddf2d38e8f03f908201e7cde5eb` |
+| `RR_hip.dae` | 245,102 | `ae01fb34bd57c3c29a657537f7aa81c5fd7d4629cdb7ff8ffe9cc193661dd04b` |
+| `RR_thigh.dae` | 776,438 | `6f8938173ffe0aeaaa005a82f082fa95994ca8d7e4e344495dcc6f21b6b2e5f4` |
+| `RR_calf.dae` | 900,212 | `8b7e1d19a828147a24fe5d0ede135e27b9da4ab0268bf985069d3932c5a00878` |
+| `RR_foot.dae` | 928,144 | `e7c45104d3fd29c578aa3e3707ff0ac72cfeb45107f3900488ab4d5e9fa33ca6` |
+
+### Reference SHA-256 Checksums — MJCF Visual Meshes (`b2w_mjcf/assets/`, 28 files, 31.54 MiB LF)
+
+| File | LF / Raw Size (bytes) | Canonical LF (`.obj`) / Raw (`.STL`) SHA-256 |
+| --- | ---: | --- |
+| `base_link.obj` | 16,748,391 | `5bd2e7c234ca56777c7170b89baf879dad84fc68683711920eb0ef8c6c3b264f` |
+| `logo_left.obj` | 272,124 | `0887aa24c5178af99fd95742a6177c5697f7f49eb9dd5862ca27867d66887bd2` |
+| `logo_right.obj` | 272,963 | `c94c9b364a612c91521fa65f82e51fc9b1720ca9ad16740ed49d3fa3dca448e9` |
+| `unitree_ladar.obj` | 9,252 | `e951dd0f9487e378a70f4f6bed7af1912fe56d5afae3acd8ae06c39474791cfe` |
+| `f_dc_link.obj` | 3,010 | `24993a575ae7dbaebf21c72fc11ee91d80eb65044d19bc1ca5dc26126a1501e9` |
+| `r_dc_link.obj` | 2,943 | `32629150f572e434cbd135de454aeaa14454871f5897fd865460b5b94d1356b7` |
+| `f_oc_link.obj` | 7,653 | `f6e8e5851e3b3af7dc21f87cd28e20b23217d47e342d455a4db4ef40e87e7538` |
+| `r_oc_link.obj` | 7,737 | `c2448a40b0e697f827067ee8a3e0772b29aa48249da091b07311687253b9ca1a` |
+| `FL_hip.obj` | 168,726 | `5e3942ae305c6f9f0fa074f9c92195345948bc953a5a40e7005656730133a41a` |
+| `FL_thigh.obj` | 656,761 | `b794d94f88310d331016855dcd91df3abdad965a81f668d25fcfc7cdcc85762b` |
+| `FL_thigh_protect.obj` | 407,319 | `96b7881bd5664640bfea00fa74419903639f128a39fb24d8fe20a56950e11be4` |
 | `FL_calf.STL` | 2,041,384 | `13f4d59bccf7fadd4f4f779cf3f7c9a0fca210018b65f8af8b420c3051cce447` |
 | `FL_wheel.STL` | 263,984 | `c756f5c79c0e840c91169b6beac7f6e081b4d1cb0532d586abb1db953fd8811f` |
-| `FR_hip.obj` | 173,226 | `6e9b9811869b40a8945b2937f5442985544f671fa3f5b120af08245eff07890f` |
-| `FR_thigh.obj` | 1,561,606 | `df5df734cd709a6afe6ebeb91afd3a5fb4ab0732726df8013ccb258ac44f2525` |
-| `FR_thigh_protect.obj` | 420,972 | `05f04a1026dae8d534e88aa6f85e4be8b20b7cea88f9fd42aa19fe40912311c1` |
+| `FR_hip.obj` | 168,209 | `23b89b015a6c30bc8423a81d547ed41cfe0fa0d1d60f922c9dd8379139d22b83` |
+| `FR_thigh.obj` | 1,516,972 | `c7caaa7ec3b143dbcda8980bd440217f30340cce739990f6883a3569b0b18af9` |
+| `FR_thigh_protect.obj` | 408,074 | `9be071bbcac19c8c0d4063c7903b54fb3820e551180e297bee993e45362e1552` |
 | `FR_calf.STL` | 1,979,584 | `25bb9d923f20350b82243c16b780883b17207df7800be099b83358ce494d6a58` |
 | `FR_wheel.STL` | 263,984 | `d85ad60f4d30eb073336c1f2ecbc19ba350d901f4b0de653690f33dd6d17778a` |
-| `RL_hip.obj` | 170,245 | `04304bef44f50f70ffcc8db70125d574320f3c34cc9dd2ac24a4792a8bc98973` |
-| `RL_thigh.obj` | 676,566 | `397dbf439a4f5c9d79a646d2db732b05d5232b2614bbc1ee934ce084ad104fd2` |
-| `RL_thigh_protect.obj` | 420,218 | `4e30789b1f8d038e877d209274921adc33a7dbb47c1d0fe9bd3612129353f9af` |
+| `RL_hip.obj` | 165,316 | `6e2879adc22ac042a5496cc34e4b33899629bba7551409694e63ac6000c553a0` |
+| `RL_thigh.obj` | 656,761 | `b794d94f88310d331016855dcd91df3abdad965a81f668d25fcfc7cdcc85762b` |
+| `RL_thigh_protect.obj` | 407,319 | `96b7881bd5664640bfea00fa74419903639f128a39fb24d8fe20a56950e11be4` |
 | `RL_calf.STL` | 2,041,384 | `6be9fd064e8bbc72d86f8047a82d9b788b60e58842e9d17efc040105a92b2ead` |
 | `RL_wheel.STL` | 263,984 | `1b032811cda44f156870e3f6b39e92f3701e93e000dfcc2dcc05895725684303` |
-| `RR_hip.obj` | 170,361 | `647c8d23ac4f6fb5d39abc06eda571a7043eece2162ad934b5b7b23e23f4687c` |
-| `RR_thigh.obj` | 1,561,606 | `df5df734cd709a6afe6ebeb91afd3a5fb4ab0732726df8013ccb258ac44f2525` |
-| `RR_thigh_protect.obj` | 420,972 | `05f04a1026dae8d534e88aa6f85e4be8b20b7cea88f9fd42aa19fe40912311c1` |
+| `RR_hip.obj` | 165,423 | `8518c8bc919782381dce1dcc170e5d2c0621e8bf6de40d78ec98d8b48ba8eadf` |
+| `RR_thigh.obj` | 1,516,972 | `c7caaa7ec3b143dbcda8980bd440217f30340cce739990f6883a3569b0b18af9` |
+| `RR_thigh_protect.obj` | 408,074 | `9be071bbcac19c8c0d4063c7903b54fb3820e551180e297bee993e45362e1552` |
 | `RR_calf.STL` | 1,979,584 | `245fe111bc8ab20ff7e0290b312f70cca73da9d1a5588923682f63276bafdf69` |
 | `RR_wheel.STL` | 263,984 | `b82e44d23fbef9cc2c91e8711a805d7e8226b1dfb191f3794d6162d2a2167b0c` |
