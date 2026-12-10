@@ -22,8 +22,8 @@ CONTROL_DT = SIM_DT * DECIMATION  # 0.02 s
 # Official Unitree B2-W actuator parameters (aligned with unitree_ros b2w_description.urdf):
 #   hip:    firm lateral PD (KP=200, KD=5.0) to support 82.4 kg chassis without sideways splay;
 #           effort=200 Nm, vel=23 rad/s
-#   thigh:  compliant active-suspension PD (KP=120, KD=3.5); effort=200 Nm, vel=23 rad/s
-#   calf:   compliant active-suspension PD (KP=120, KD=3.5); effort=320 Nm, vel=14 rad/s
+#   thigh:  compliant active-suspension PD (KP=150, KD=4.0); effort=200 Nm, vel=23 rad/s
+#   calf:   compliant active-suspension PD (KP=150, KD=4.0); effort=320 Nm, vel=14 rad/s
 #   wheels: velocity-controlled (KP=0, KD=1.0); effort=20 Nm, vel=50 rad/s
 KP_HIP = 200.0
 KD_HIP = 5.0
@@ -31,14 +31,14 @@ EFFORT_LIMIT_HIP = 200.0
 VEL_LIMIT_HIP = 23.0
 ARMATURE_HIP = 0.0
 
-KP_THIGH = 120.0
-KD_THIGH = 3.5
+KP_THIGH = 150.0
+KD_THIGH = 4.0
 EFFORT_LIMIT_THIGH = 200.0
 VEL_LIMIT_THIGH = 23.0
 ARMATURE_THIGH = 0.0
 
-KP_CALF = 120.0
-KD_CALF = 3.5
+KP_CALF = 150.0
+KD_CALF = 4.0
 EFFORT_LIMIT_CALF = 320.0
 VEL_LIMIT_CALF = 14.0
 ARMATURE_CALF = 0.0
@@ -67,8 +67,8 @@ ACTION_SCALE_WHEEL = 12.0
 ACTION_CLIP = 3.0
 
 # Nominal standing and reset heights [m] (default pose thigh=0.8, calf=-1.5 gives z_touch=0.6244 m)
-Z_STAND_DEFAULT = 0.60
-Z_RESET_DEFAULT = 0.63
+Z_STAND_DEFAULT = 0.56
+Z_RESET_DEFAULT = 0.62
 
 # Future Kinova Gen3 arm mount reference point in `base_link` frame [m].
 # Minimizing linear + angular acceleration at this point directly stabilizes a future top-mounted arm.

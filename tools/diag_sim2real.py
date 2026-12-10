@@ -279,7 +279,7 @@ def main() -> None:
         spec,
         cmd,
         default_q=default_q,
-        cfg=RewardCfg(term_height=max(0.28, z_stand - 0.30)),
+        cfg=RewardCfg(term_height=max(0.28, z_stand - 0.26)),
         xi_dim=xi_dim,
         qd_limit=qd_lim[0] * 1.5,
         terrain=terrain,

@@ -23,8 +23,8 @@ Every asset in [`assets/`](assets/) is audited directly against official [`unitr
 | Component / Sensor | Specification / Extrinsics (`base_link` frame) |
 | :--- | :--- |
 | **Hip (`*_hip_joint`)** | `DCMotor`: `Kp = 200`, `Kd = 5.0`, `±200 Nm`, `23 rad/s`, `scale = 0.12 rad` |
-| **Thigh (`*_thigh_joint`)** | `DCMotor`: `Kp = 120`, `Kd = 3.5`, `±200 Nm`, `23 rad/s`, `scale = 0.30 rad` |
-| **Calf (`*_calf_joint`)** | `DCMotor`: `Kp = 120`, `Kd = 3.5`, `±320 Nm`, `14 rad/s`, `scale = 0.30 rad` |
+| **Thigh (`*_thigh_joint`)** | `DCMotor`: `Kp = 150`, `Kd = 4.0`, `±200 Nm`, `23 rad/s`, `scale = 0.30 rad` |
+| **Calf (`*_calf_joint`)** | `DCMotor`: `Kp = 150`, `Kd = 4.0`, `±320 Nm`, `14 rad/s`, `scale = 0.30 rad` |
 | **Wheel (`*_foot_joint`)** | Velocity PD: `Kd = 1.0`, `±20 Nm`, `50 rad/s`, `scale = 12.0 rad/s`, `R = 0.1129 m` |
 | **Kinova Gen3 Mount Ref (`r_mount`)** | `(0.1635, 0.0, 0.1198) m` — active-suspension stabilization target |
 | **32-Line 3D LiDAR (`lidar`)** | `(0.34218, 0.0, 0.17851) m` — primary local elevation mapping |

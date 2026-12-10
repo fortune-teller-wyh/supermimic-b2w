@@ -63,8 +63,8 @@ VEL_LIMIT_BY_TYPE: dict[str, float] = {"hip": 23.0, "thigh": 23.0, "calf": 14.0}
 EFFORT_LIMIT_BY_TYPE: dict[str, float] = {"hip": 200.0, "thigh": 200.0, "calf": 320.0}
 DEFAULT_JOINT_POS_BY_TYPE: dict[str, float] = {"hip": 0.0, "thigh": 0.8, "calf": -1.5, "foot": 0.0}
 DEFAULT_BACK_OFFSET: tuple[float, float, float] = (0.1635, 0.0, 0.1198)  # Future Kinova Gen3 mount
-Z_STAND_DEFAULT: float = 0.60
-Z_RESET_DEFAULT: float = 0.63
+Z_STAND_DEFAULT: float = 0.56
+Z_RESET_DEFAULT: float = 0.62
 TERM_HEIGHT_DEFAULT: float = 0.30
 
 # B2-W heading-frame elevation scan grid (11x7 = 77 points, 1:1 with supermimic_b2w/terrain.py)

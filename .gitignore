@@ -10,15 +10,21 @@ __pycache__/
 *.o
 tools/isaac-vkclamp/conf/
 
-# Checkpoints, ONNX weights, and rendered videos (distribute via Releases / external storage)
+# Checkpoints, ONNX weights, and raw videos (curated eval_*/eval_video.mp4 allowed)
 *.pt
 *.pth
 *.onnx
 *.mp4
 *.avi
+!eval_*/eval_video.mp4
 
-# Training runs & evaluation outputs
+# Training runs: keep lightweight CSV/JSON metadata, ignore checkpoints & temp files
 logs/*
+!logs/*/
+logs/*/*
+!logs/*/train_log.csv
+!logs/*/args.json
+!logs/*/ckpt_*.json
 
 # Heavy official Unitree B2-W visual meshes (fetch via `python assets/fetch_official_meshes.py`)
 assets/b2w_urdf/meshes/

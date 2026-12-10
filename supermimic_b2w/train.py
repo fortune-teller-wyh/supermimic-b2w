@@ -100,8 +100,8 @@ parser.add_argument("--scan_period_max", type=int, default=4, help="Max ZOH scan
 parser.add_argument("--scan_delay_max", type=int, default=3, help="Max perception lag in 20 ms steps (3 = 60 ms)")
 
 # B2-W geometry, commands, terrain, actuators
-parser.add_argument("--z_stand", type=float, default=0.60, help="Target nominal standing height [m]")
-parser.add_argument("--z_reset", type=float, default=0.63, help="Spawn/reset root height [m] (wheels touch ground)")
+parser.add_argument("--z_stand", type=float, default=0.56, help="Target nominal standing height [m]")
+parser.add_argument("--z_reset", type=float, default=0.62, help="Spawn/reset root height [m] (wheels touch ground)")
 parser.add_argument("--settle_steps", type=int, default=0, help="Optional passive settle diagnostic steps")
 parser.add_argument("--lin_vel_x", type=float, nargs=2, default=(-1.0, 1.2))
 parser.add_argument("--ang_vel_z", type=float, nargs=2, default=(-1.2, 1.2))
@@ -122,10 +122,10 @@ parser.add_argument("--terrain_sigma_smooth", type=float, default=1.10, help="Ga
 parser.add_argument("--hip_action_scale", type=float, default=0.12, help="Hip abduction action scale [rad]")
 parser.add_argument("--kp_hip", type=float, default=200.0)
 parser.add_argument("--kd_hip", type=float, default=5.0)
-parser.add_argument("--kp_thigh", type=float, default=120.0)
-parser.add_argument("--kd_thigh", type=float, default=3.5)
-parser.add_argument("--kp_calf", type=float, default=120.0)
-parser.add_argument("--kd_calf", type=float, default=3.5)
+parser.add_argument("--kp_thigh", type=float, default=150.0)
+parser.add_argument("--kd_thigh", type=float, default=4.0)
+parser.add_argument("--kp_calf", type=float, default=150.0)
+parser.add_argument("--kd_calf", type=float, default=4.0)
 parser.add_argument("--use_armature", type=int, default=1, choices=[0, 1])
 parser.add_argument("--use_prev_action", type=int, default=1, choices=[0, 1])
 parser.add_argument("--prefer_primitive", type=int, default=0, choices=[0, 1], help="1=force primitive visual URDF for fast headless sim")
@@ -264,8 +264,8 @@ def main() -> None:
     if args.settle_steps > 0:
         measure_stand_height(sim, scene, robot, spec, z_init=z_reset, steps=args.settle_steps)
 
-    h_range = (max(0.50, z_stand - 0.03), z_stand + 0.03)
-    term_height = max(0.28, z_stand - 0.30)
+    h_range = (max(0.46, z_stand - 0.03), z_stand + 0.03)
+    term_height = max(0.28, z_stand - 0.26)
     print(
         f"[train] z_reset={z_reset:.3f} m | z_stand={z_stand:.3f} m | height_cmd={h_range} | term_height={term_height:.3f} m",
         flush=True,

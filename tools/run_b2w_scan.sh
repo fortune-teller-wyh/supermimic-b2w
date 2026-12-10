@@ -75,6 +75,7 @@ LOG_DIR="${LOG_DIR:-logs/b2w_scan_v1}"
 EVAL_PREFIX="${EVAL_PREFIX:-eval_b2w_scan_v1}"
 SKIP_FETCH="${SKIP_FETCH:-0}"
 SKIP_TRAIN="${SKIP_TRAIN:-0}"
+COMPILE="${COMPILE:-1}"
 CKPT_NAME="$(printf 'ckpt_%06d.pt' "${ITERATIONS}")"
 CKPT="${CKPT:-${LOG_DIR}/${CKPT_NAME}}"
 ONNX="${CKPT%.pt}.onnx"
@@ -133,18 +134,18 @@ if [[ "${SKIP_TRAIN}" -eq 0 ]]; then
     --g_bias_max 0.020 \
     --w_bias_max 0.04 \
     --const_goal_frac 0.30 \
-    --z_stand 0.60 \
-    --z_reset 0.63 \
+    --z_stand 0.56 \
+    --z_reset 0.62 \
     --lin_vel_x -1.0 1.2 \
     --ang_vel_z -1.2 1.2 \
     --hip_action_scale 0.12 \
     --kp_hip 200.0 --kd_hip 5.0 \
-    --kp_thigh 120.0 --kd_thigh 3.5 \
-    --kp_calf 120.0 --kd_calf 3.5 \
+    --kp_thigh 150.0 --kd_thigh 4.0 \
+    --kp_calf 150.0 --kd_calf 4.0 \
     --use_armature 1 \
     --use_prev_action 1 \
     --amp bf16 \
-    --compile 0 \
+    --compile "${COMPILE}" \
     --seed "${SEED}" \
     --log_dir "${LOG_DIR}"
 fi

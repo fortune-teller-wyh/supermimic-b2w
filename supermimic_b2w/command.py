@@ -312,7 +312,7 @@ class CommandLib:
         lin_vel_x: tuple[float, float] = (-1.0, 1.2),
         lin_vel_y: tuple[float, float] = (0.0, 0.0),
         ang_vel_z: tuple[float, float] = (-1.2, 1.2),
-        height: tuple[float, float] = (0.57, 0.63),
+        height: tuple[float, float] = (0.53, 0.59),
         standing_prob: float = 0.12,
         sine_clip_prob: float = 0.25,
         sharp_step_prob: float = 0.12,

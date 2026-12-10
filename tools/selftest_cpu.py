@@ -362,7 +362,10 @@ def test_spec_terrain_command_numpy() -> None:
 
     # Spec constants & to_meta()
     assert b2w_spec.SIM_DT == 0.005 and b2w_spec.DECIMATION == 4 and abs(b2w_spec.CONTROL_DT - 0.02) < 1e-9
-    assert b2w_spec.Z_STAND_DEFAULT == 0.60 and b2w_spec.Z_RESET_DEFAULT == 0.63
+    assert b2w_spec.Z_STAND_DEFAULT == 0.56 and b2w_spec.Z_RESET_DEFAULT == 0.62
+    assert (b2w_spec.KP_HIP, b2w_spec.KD_HIP, b2w_spec.KP_THIGH, b2w_spec.KD_THIGH, b2w_spec.KP_CALF, b2w_spec.KD_CALF) == (
+        200.0, 5.0, 150.0, 4.0, 150.0, 4.0
+    )
     assert b2w_spec.DEFAULT_BACK_OFFSET == (0.1635, 0.0, 0.1198)
     assert b2w_spec.WHEEL_RADIUS == 0.1129 and b2w_spec.WHEEL_Y_EXTRA == 0.04582
     assert (b2w_spec.EFFORT_LIMIT_HIP, b2w_spec.EFFORT_LIMIT_THIGH, b2w_spec.EFFORT_LIMIT_CALF, b2w_spec.EFFORT_LIMIT_WHEEL) == (
@@ -411,17 +414,17 @@ def test_spec_terrain_command_numpy() -> None:
     pg_names = [n for n, _ in pg_lanes]
 
     # Deterministic command suites (pure NumPy)
-    clips_b2w, names_b2w = b2w_cmd.make_eval_suite_b2w_np(z_stand=0.60)
+    clips_b2w, names_b2w = b2w_cmd.make_eval_suite_b2w_np(z_stand=0.56)
     assert names_b2w == ev_names and len(clips_b2w) == 7
     # Lane 6 (turn_and_threshold) must integrate to ~0 yaw on flat pad before driving straight into thresholds (t < 3.1s)
     wz_pivot = clips_b2w[6][:156, 2]
     net_yaw = float(np.sum(wz_pivot) * b2w_spec.CONTROL_DT)
     assert abs(net_yaw) < 0.02, f"turn_and_threshold pivot net yaw {net_yaw:.4f} rad != 0"
 
-    clips_flat, names_flat = b2w_cmd.make_eval_suite_flat_np(z_stand=0.60)
+    clips_flat, names_flat = b2w_cmd.make_eval_suite_flat_np(z_stand=0.56)
     assert len(clips_flat) == 5 and len(names_flat) == 5
 
-    clips_pg, names_pg = b2w_cmd.make_eval_suite_playground_np(z_stand=0.60)
+    clips_pg, names_pg = b2w_cmd.make_eval_suite_playground_np(z_stand=0.56)
     assert names_pg == pg_names and len(clips_pg) == 5
 
     print(
@@ -498,8 +501,8 @@ def test_cross_module_parity() -> None:
         ("flat", b2w_cmd.make_eval_suite_flat_np),
         ("playground_diversity", b2w_cmd.make_eval_suite_playground_np),
     ):
-        clips_c, names_c = fn_c(z_stand=0.60)
-        clips_mj = sim2sim_mod.build_eval_commands(suite_name, z_stand=0.60)
+        clips_c, names_c = fn_c(z_stand=0.56)
+        clips_mj = sim2sim_mod.build_eval_commands(suite_name, z_stand=0.56)
         assert [n for n, _ in clips_mj] == names_c
         for a_c, (_, a_mj) in zip(clips_c, clips_mj):
             d_c = float(np.max(np.abs(a_c - a_mj)))
@@ -949,11 +952,11 @@ def test_command_lib_b2w() -> None:
     assert cmd.acc_ref.shape == (8 * 400, 3)
     assert float(cmd.cmd[:, 0].min()) >= -1.01 and float(cmd.cmd[:, 0].max()) <= 1.21
     assert float(cmd.cmd[:, 2].min()) >= -1.21 and float(cmd.cmd[:, 2].max()) <= 1.21
-    assert float(cmd.cmd[:, 3].min()) >= 0.569 and float(cmd.cmd[:, 3].max()) <= 0.631
+    assert float(cmd.cmd[:, 3].min()) >= 0.529 and float(cmd.cmd[:, 3].max()) <= 0.591
 
-    ev_b2w = CommandLib.eval_suite_b2w(device="cpu", z_stand=0.60)
-    ev_flat = CommandLib.eval_suite_flat(device="cpu", z_stand=0.60)
-    ev_pg = CommandLib.eval_suite_playground(device="cpu", z_stand=0.60)
+    ev_b2w = CommandLib.eval_suite_b2w(device="cpu", z_stand=0.56)
+    ev_flat = CommandLib.eval_suite_flat(device="cpu", z_stand=0.56)
+    ev_pg = CommandLib.eval_suite_playground(device="cpu", z_stand=0.56)
     assert len(ev_b2w.names) == 7 and len(ev_flat.names) == 5 and len(ev_pg.names) == 5
 
     # Centripetal reference acceleration check on slalom_turn (clip 2 of flat suite)
