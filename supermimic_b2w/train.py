@@ -74,7 +74,7 @@ parser.add_argument("--restitution_range", type=float, nargs=2, default=(0.0, 0.
 parser.add_argument("--mass_range", type=float, nargs=2, default=(-8.0, 12.0))
 parser.add_argument("--com_random", type=float, nargs=3, default=(0.06, 0.05, 0.04))
 parser.add_argument("--com_z_range", type=float, nargs=2, default=None)
-parser.add_argument("--delay_substeps_max", type=int, default=3, help="Max control latency in 5 ms substeps (3 = 15 ms)")
+parser.add_argument("--delay_substeps_max", type=int, default=4, help="Max control latency in 5 ms substeps (4 = 20 ms)")
 parser.add_argument("--kp_range", type=float, nargs=2, default=(0.85, 1.15))
 parser.add_argument("--kd_range", type=float, nargs=2, default=(0.80, 1.20))
 parser.add_argument("--joint_fric_range", type=float, nargs=2, default=(0.5, 2.0))
@@ -101,7 +101,7 @@ parser.add_argument("--scan_delay_max", type=int, default=3, help="Max perceptio
 
 # B2-W geometry, commands, terrain, actuators
 parser.add_argument("--z_stand", type=float, default=0.56, help="Target nominal standing height [m]")
-parser.add_argument("--z_reset", type=float, default=0.62, help="Spawn/reset root height [m] (wheels touch ground)")
+parser.add_argument("--z_reset", type=float, default=0.58, help="Spawn/reset root height [m] (matches z_stand closely)")
 parser.add_argument("--settle_steps", type=int, default=0, help="Optional passive settle diagnostic steps")
 parser.add_argument("--lin_vel_x", type=float, nargs=2, default=(-1.0, 1.2))
 parser.add_argument("--ang_vel_z", type=float, nargs=2, default=(-1.2, 1.2))
@@ -145,10 +145,15 @@ parser.add_argument("--w_back_acc_z", type=float, default=-1.50)
 parser.add_argument("--w_back_acc_xy", type=float, default=-0.22)
 parser.add_argument("--w_back_ang_acc_xy", type=float, default=-0.04)
 parser.add_argument("--w_back_jerk", type=float, default=-3.0e-4)
-parser.add_argument("--w_leg_pos", type=float, default=-0.35)
+parser.add_argument("--w_leg_pos", type=float, default=-0.85)
 parser.add_argument("--w_leg_sym", type=float, default=-0.60)
 parser.add_argument("--w_hip_pos", type=float, default=-8.00)
 parser.add_argument("--w_hip_vel", type=float, default=-0.08)
+parser.add_argument("--w_wheelbase", type=float, default=-120.0)
+parser.add_argument("--wb_min", type=float, default=0.54)
+parser.add_argument("--wb_max", type=float, default=0.80)
+parser.add_argument("--w_pivot_step", type=float, default=1.6)
+parser.add_argument("--w_pivot_step_sq", type=float, default=-25.0)
 parser.add_argument("--w_action_rate", type=float, default=-0.06)
 parser.add_argument("--w_action_acc", type=float, default=-0.025)
 parser.add_argument("--w_joint_torque", type=float, default=-2.0e-6)
@@ -175,7 +180,7 @@ from supermimic_b2w.command import CMD_DIM, CommandLib  # noqa: E402
 from supermimic_b2w.env import B2WSim, ScanDRCfg, make_sim_cfg, make_world, measure_stand_height  # noqa: E402
 from supermimic_b2w.mdp import MDP, RewardCfg, normalize_xi  # noqa: E402
 from supermimic_b2w.networks import Critic, Policy, WorldModel, load_warmstart  # noqa: E402
-from supermimic_b2w.spec import CONTROL_DT, build_spec  # noqa: E402
+from supermimic_b2w.spec import CONTROL_DT, PIVOT_STEP_FREQ, build_spec, compute_pivot_gate  # noqa: E402
 from supermimic_b2w.terrain import SCAN_CLIP, SCAN_X_OFFSETS, SCAN_Y_OFFSETS, build_terrain  # noqa: E402
 
 
@@ -301,6 +306,11 @@ def main() -> None:
         w_leg_sym=args.w_leg_sym,
         w_hip_pos=args.w_hip_pos,
         w_hip_vel=args.w_hip_vel,
+        w_wheelbase=args.w_wheelbase,
+        wb_min=args.wb_min,
+        wb_max=args.wb_max,
+        w_pivot_step=args.w_pivot_step,
+        w_pivot_step_sq=args.w_pivot_step_sq,
         w_action_rate=args.w_action_rate,
         w_action_acc=args.w_action_acc,
         w_joint_torque=args.w_joint_torque,
@@ -452,22 +462,27 @@ def main() -> None:
         denom = mask.sum().clamp(min=1.0)
         return (e * mask).sum() / denom, (e[:, -1] * mask[:, -1]).sum() / mask[:, -1].sum().clamp(min=1.0)
 
-    def _imag_step(S, o_hist, f, xi_n, g, a_prev, const_mask, q_b, g_b, w_b, scan_ctx, step_idx: int):
+    def _imag_step(S, o_hist, f, phi, xi_n, g, a_prev, const_mask, q_b, g_b, w_b, scan_ctx, step_idx: int):
         # Asymmetric perception: WM uses clean privileged `rel_true`; Policy sees realistic degraded `scan_obs`!
         rel_true = terrain.relief(S[0], S[1]) if terrain is not None else None
         hg = terrain.height(S[0][..., :2]) if terrain is not None else None
         scan = env.obs_scan_for_imagined_rollout(S[0], S[1], ctx=scan_ctx, step_idx=step_idx) if scan_dim > 0 else None
         a = torch.clamp(pi(o_hist, g, scan=scan), -spec.action_clip, spec.action_clip)
         S1 = mdp.sanitize(wm.step(S, a, xi_n, relief=rel_true, h_ground=hg, a_prev=a_prev))
-        o1 = mdp.add_noise(mdp.add_obs_bias(mdp.obs(S1, a), q_b, g_b, w_b))
-        o_hist = torch.cat((o_hist[:, 1:], o1.unsqueeze(1)), dim=1)
         f1 = f + 1
+        c1 = cmd.cmd_at(f1)
+        pg1 = compute_pivot_gate(c1[:, 0], c1[:, 2])
+        phi_adv = torch.remainder(phi + 2.0 * math.pi * PIVOT_STEP_FREQ * CONTROL_DT, 2.0 * math.pi)
+        phi1 = torch.where(pg1 > 0.01, phi_adv, torch.zeros_like(phi))
+        gp1 = mdp.gait_phase_features(f1, phi1)
+        o1 = mdp.add_noise(mdp.add_obs_bias(mdp.obs(S1, a, gait_phase=gp1), q_b, g_b, w_b))
+        o_hist = torch.cat((o_hist[:, 1:], o1.unsqueeze(1)), dim=1)
         g_fut = cmd.goal(f1, K)
         if const_mask is not None:
-            g1 = torch.where(const_mask[:, None], cmd.cmd_at(f1).repeat(1, K), g_fut)
+            g1 = torch.where(const_mask[:, None], c1.repeat(1, K), g_fut)
         else:
             g1 = g_fut
-        return S1, a, o_hist, f1, g1
+        return S1, a, o_hist, f1, phi1, g1
 
     if args.compile:
         _wm_rollout = torch.compile(_wm_rollout)
@@ -585,6 +600,7 @@ def main() -> None:
         S0 = mdp.unflatten_state(s["s"])
         xi_n = normalize_xi(s["xi"])
         f = s["f"]
+        phi = s["phi"]
         a_prev = s["a_prev"]
         a_prev2_0 = s["a_prev2"]
         a_back_0 = s["a_back"]
@@ -601,7 +617,8 @@ def main() -> None:
         scan_ctx = env.sample_imagined_scan_ctx(B) if scan_dim > 0 else None
 
         with torch.no_grad():
-            o_hist = mdp.obs(mdp.unflatten_state(h["s"]), h["a_prev"])
+            gp_hist = mdp.gait_phase_features(h["f"], h["phi"])
+            o_hist = mdp.obs(mdp.unflatten_state(h["s"]), h["a_prev"], gait_phase=gp_hist)
             o_hist = mdp.add_obs_bias(o_hist, q_b, g_b, w_b)
         o_hist = mdp.add_noise(o_hist)
 
@@ -611,12 +628,13 @@ def main() -> None:
         g0_fut = cmd.goal(f, K)
         g0 = torch.where(const_mask[:, None], cmd.cmd_at(f).repeat(1, K), g0_fut) if const_mask is not None else g0_fut
         g, S = g0, S0
-        S_prevs, S_nexts, As, Aps, Fs, Gs = [], [], [], [], [], []
+        S_prevs, S_nexts, As, Aps, Fs, Phis, Gs = [], [], [], [], [], [], []
         for step_idx in range(HZ):
             S_prevs.append(S)
             Aps.append(a_prev)
-            S, a_prev, o_hist, f, g = _imag_step(
-                S, o_hist, f, xi_n, g, a_prev, const_mask, q_b, g_b, w_b, scan_ctx, step_idx
+            Phis.append(phi)
+            S, a_prev, o_hist, f, phi, g = _imag_step(
+                S, o_hist, f, phi, xi_n, g, a_prev, const_mask, q_b, g_b, w_b, scan_ctx, step_idx
             )
             S_nexts.append(S)
             As.append(a_prev)
@@ -633,13 +651,15 @@ def main() -> None:
         S_prev_flat = tuple(flat(t) for t in S_prev_seq)
         S_next_flat = tuple(flat(t) for t in S_next_seq)
         f_flat = flat(torch.stack(Fs, dim=0))
+        phi_flat = flat(torch.stack(Phis, dim=0))
         a_flat = flat(torch.stack(As, dim=0))
         ap_flat = flat(torch.stack(Aps, dim=0))
         ap2_flat = flat(torch.stack(Ap2s, dim=0))
         abp_flat = flat(a_back_prev_seq)
 
         r_flat, _ = mdp.reward(
-            S_prev_flat, S_next_flat, f_flat, a_flat, ap_flat, a_back_prev=abp_flat, a_prev2=ap2_flat, terms=False
+            S_prev_flat, S_next_flat, f_flat, a_flat, ap_flat,
+            a_back_prev=abp_flat, a_prev2=ap2_flat, phi=phi_flat, terms=False,
         )
         d_flat = mdp.soft_termination(S_next_flat)
         r = r_flat.view(HZ, B)
@@ -728,7 +748,7 @@ def main() -> None:
         sigma_drv = drv_scale * math.sqrt(2.0 * 1.2)
         for _ in range(n_steps):
             S = env.state()
-            o_raw = mdp.obs(S, env.a_prev)
+            o_raw = mdp.obs(S, env.a_prev, gait_phase=env.gait_phase())
             if dr_on:
                 o_raw = mdp.add_obs_bias(o_raw, env.q_bias, env.g_bias, env.w_bias)
             o = mdp.add_noise(o_raw)

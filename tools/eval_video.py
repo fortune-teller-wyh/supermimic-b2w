@@ -65,12 +65,15 @@ from supermimic_b2w.spec import (  # noqa: E402
     ACTION_SCALE_HIP,
     ACTION_SCALE_WHEEL,
     CONTROL_DT,
+    EFFORT_LIMIT_WHEEL,
     KD_CALF,
     KD_HIP,
     KD_THIGH,
+    KD_WHEEL,
     KP_CALF,
     KP_HIP,
     KP_THIGH,
+    WHEEL_VEL_LIMIT,
     Z_RESET_DEFAULT,
     Z_STAND_DEFAULT,
     build_spec,
@@ -332,11 +335,13 @@ def main() -> None:
 
     pi = None
     K, Hh, scan_dim = 10, 8, 0
+    pi_obs_dim = mdp.obs_dim
     if ck is not None:
         meta = ck.get("args", {})
         pi_sd = ck["pi"]
         K = int(meta.get("goal_frames", 10))
         Hh = int(meta.get("hist", 8))
+        pi_obs_dim = int(pi_sd["obs_norm.mean"].shape[0])
         scan_dim = int(ck.get("scan_dim", TERRAIN_DIM if int(meta.get("policy_scan", 1)) else 0))
         enc_h, z_d = _infer_mlp_dims(pi_sd, "enc.")
         dec_h, _ = _infer_mlp_dims(pi_sd, "dec.")
@@ -345,7 +350,7 @@ def main() -> None:
         scan_hidden = list(ck.get("scan_hidden", sc_h if sc_h else meta.get("scan_hidden", [256, 128])))
         networks.AMP_DTYPE = torch.bfloat16 if meta.get("amp", "none") == "bf16" else None
         pi = Policy(
-            mdp.obs_dim,
+            pi_obs_dim,
             spec.na,
             CMD_DIM * K,
             hist=Hh,
@@ -395,6 +400,8 @@ def main() -> None:
         z_base_list, z_mount_list, z_mount_ref_list, h_g_list, h_sm_list = [], [], [], [], []
         ab_list, ab_err_list, jerk_list, tilt_list = [], [], [], []
         leg_dev_list, leg_sym_list, hip_dev_list, hip_max_list, wlift_list, da2_list = [], [], [], [], [], []
+        min_wb_m = 10.0
+        wheel_sat_steps = 0
         failed = False
 
         if rec is not None and c_idx == 0:
@@ -406,7 +413,9 @@ def main() -> None:
             f = env.f
             cur_cmd = cmd.cmd_at(f)
             if pi is not None:
-                o = mdp.obs(S, env.a_prev)
+                o = mdp.obs(S, env.a_prev, gait_phase=env.gait_phase())
+                if o.shape[-1] > pi_obs_dim:
+                    o = o[..., :pi_obs_dim]
                 if obs_hist is None:
                     obs_hist = o.unsqueeze(1).repeat(1, Hh, 1)
                 else:
@@ -425,7 +434,9 @@ def main() -> None:
 
             out = env.step(a)
             S1 = mdp.unflatten_state(out["s1"])
-            p1, R1, v1, w1, _, _ = S1
+            p1, R1, v1, w1, q1, qd1 = S1
+            f_next = torch.minimum(f + 1, cmd.clip_end[cmd.clip_id[f]])
+            next_cmd = cmd.cmd_at(f_next)
             fx, fy = R1[0, 0, 0], R1[0, 1, 0]
             fn = math.sqrt(float(fx * fx + fy * fy) + 1e-8)
             v_fwd = float((v1[0, 0] * fx + v1[0, 1] * fy) / fn)
@@ -438,10 +449,10 @@ def main() -> None:
             # World-frame arm-mount height z_mount(t) vs low-pass smooth reference
             p_mount_w = p1[0] + R1[0] @ r_mount_b
             z_mount = float(p_mount_w[2])
-            z_mount_ref = h_sm + float(cur_cmd[0, 3]) + mount_z_off
+            z_mount_ref = h_sm + float(next_cmd[0, 3]) + mount_z_off
 
             a_back = out["a_back"][0].cpu().numpy()
-            acc_ref = cmd.acc_ref_at(f + 1)[0].cpu().numpy()
+            acc_ref = cmd.acc_ref_at(f_next)[0].cpu().numpy()
             a_err = a_back - acc_ref
             jerk_v = float(out["terms"]["jerk_norm"][0])
             leg_dev_deg = math.degrees(float(out["terms"]["leg_dev_rms"][0]))
@@ -450,11 +461,20 @@ def main() -> None:
             hip_max_deg = math.degrees(float(out["terms"]["hip_dev_max"][0]))
             wlift_cm = 100.0 * float(out["terms"]["wheel_lift_m"][0])
             da2_v = float(out["terms"]["da2_norm"][0]) if "da2_norm" in out["terms"] else 0.0
+            if "min_wheelbase_m" in out["terms"]:
+                min_wb_m = min(min_wb_m, float(out["terms"]["min_wheelbase_m"][0]))
+            else:
+                wb_l, wb_r = mdp.wheelbase_lr(q1)
+                min_wb_m = min(min_wb_m, float(torch.minimum(wb_l, wb_r)[0]))
+            v_w_tgt = torch.clamp(ACTION_SCALE_WHEEL * a[0, spec.nl :], -WHEEL_VEL_LIMIT, WHEEL_VEL_LIMIT)
+            tau_w_util = float((KD_WHEEL * (v_w_tgt - qd1[0, spec.nl :])).abs().max() / EFFORT_LIMIT_WHEEL)
+            if tau_w_util >= 0.98:
+                wheel_sat_steps += 1
 
             vx_list.append(v_fwd)
-            vx_cmd_list.append(float(cur_cmd[0, 0]))
+            vx_cmd_list.append(float(next_cmd[0, 0]))
             wz_list.append(wz_val)
-            wz_cmd_list.append(float(cur_cmd[0, 2]))
+            wz_cmd_list.append(float(next_cmd[0, 2]))
             z_base_list.append(float(p1[0, 2]))
             z_mount_list.append(z_mount)
             z_mount_ref_list.append(z_mount_ref)
@@ -528,6 +548,7 @@ def main() -> None:
 
         a_rms = float(np.sqrt(np.mean(np.sum(ab_arr**2, axis=-1))))
         az_rms = float(np.sqrt(np.mean(ab_arr[:, 2] ** 2)))
+        steady_az_rms = float(np.sqrt(np.mean(ab_arr[25:, 2] ** 2))) if len(ab_arr) > 25 else az_rms
         a_err_rms = float(np.sqrt(np.mean(np.sum(ab_err_arr**2, axis=-1))))
         a_p95 = float(np.percentile(np.linalg.norm(ab_arr, axis=-1), 95))
         h_rmse = float(np.sqrt(np.mean((z_base_arr - (hsm_arr + z_stand)) ** 2)))
@@ -543,6 +564,7 @@ def main() -> None:
             "tilt_rms_deg": float(np.sqrt(np.mean(tilt_arr**2))),
             "a_mount_rms": a_rms,
             "a_mount_z_rms": az_rms,
+            "steady_a_mount_z_rms": steady_az_rms,
             "a_mount_err_rms": a_err_rms,
             "a_mount_p95": a_p95,
             "a_back_rms": a_rms,
@@ -555,6 +577,8 @@ def main() -> None:
             "leg_sym_rms_deg": float(np.sqrt(np.mean(np.square(leg_sym_list)))) if leg_sym_list else 0.0,
             "hip_dev_rms_deg": float(np.sqrt(np.mean(hip_dev_arr**2))),
             "hip_dev_max_deg": float(np.max(hip_max_arr)),
+            "min_wheelbase_m": float(min_wb_m),
+            "wheel_sat_frac": float(wheel_sat_steps / max(length, 1)),
             "wheel_lift_cm": float(np.mean(wlift_arr)),
             "da2_rms": float(np.sqrt(np.mean(np.square(da2_list)))) if da2_list else 0.0,
             "survived": not failed,
@@ -598,6 +622,7 @@ def main() -> None:
     ]
     overall = {k: float(np.mean([summary[c][k] for c in summary])) for k in scalar_keys}
     overall["hip_dev_max_deg"] = float(np.max([summary[c]["hip_dev_max_deg"] for c in summary]))
+    overall["min_wheelbase_m"] = float(np.min([summary[c]["min_wheelbase_m"] for c in summary]))
     overall["vx_drop_max"] = float(np.max([summary[c]["vx_drop_max"] for c in summary]))
     overall["az_psd"] = {
         bk: float(np.mean([summary[c]["az_psd"][bk] for c in summary]))

@@ -362,10 +362,17 @@ def test_spec_terrain_command_numpy() -> None:
 
     # Spec constants & to_meta()
     assert b2w_spec.SIM_DT == 0.005 and b2w_spec.DECIMATION == 4 and abs(b2w_spec.CONTROL_DT - 0.02) < 1e-9
-    assert b2w_spec.Z_STAND_DEFAULT == 0.56 and b2w_spec.Z_RESET_DEFAULT == 0.62
+    assert b2w_spec.Z_STAND_DEFAULT == 0.56 and b2w_spec.Z_RESET_DEFAULT == 0.58
+    assert b2w_spec.PIVOT_STEP_FREQ == 1.6 and b2w_spec.PIVOT_STEP_HEIGHT == 0.045
     assert (b2w_spec.KP_HIP, b2w_spec.KD_HIP, b2w_spec.KP_THIGH, b2w_spec.KD_THIGH, b2w_spec.KP_CALF, b2w_spec.KD_CALF) == (
         200.0, 5.0, 150.0, 4.0, 150.0, 4.0
     )
+    # Pivot gate checks: 0.0 at standstill & cruise/arc turns, 1.0 during pure in-place pivot
+    assert b2w_spec.compute_pivot_gate(0.0, 0.0) == 0.0
+    assert b2w_spec.compute_pivot_gate(0.7, 0.0) == 0.0
+    assert b2w_spec.compute_pivot_gate(0.5, 0.8) == 0.0
+    assert b2w_spec.compute_pivot_gate(0.0, 0.8) == 1.0
+    assert b2w_spec.compute_pivot_gate(0.05, -0.6) == 1.0
     assert b2w_spec.DEFAULT_BACK_OFFSET == (0.1635, 0.0, 0.1198)
     assert b2w_spec.WHEEL_RADIUS == 0.1129 and b2w_spec.WHEEL_Y_EXTRA == 0.04582
     assert (b2w_spec.EFFORT_LIMIT_HIP, b2w_spec.EFFORT_LIMIT_THIGH, b2w_spec.EFFORT_LIMIT_CALF, b2w_spec.EFFORT_LIMIT_WHEEL) == (
@@ -540,6 +547,53 @@ def test_cross_module_parity() -> None:
     )
     for cond in req_conditions:
         assert cond in sim2sim_lits, f"sim2sim_mujoco.py missing required stress condition '{cond}'"
+
+    # 2b. Verify pivot_gate, arm-mount compute_ref_acc, and OnnxPolicyRunner internal phase stepping
+    assert sim2sim_mod.compute_pivot_gate(0.0, 0.0) == 0.0
+    assert sim2sim_mod.compute_pivot_gate(0.6, 0.8) == 0.0
+    assert sim2sim_mod.compute_pivot_gate(0.0, 0.8) == 1.0
+    clip_const_piv = np.zeros((10, 4), dtype=np.float32)
+    clip_const_piv[:, 2] = 0.8
+    acc_piv = sim2sim_mod.compute_ref_acc(clip_const_piv)
+    assert abs(float(acc_piv[5, 0]) - (-(0.8**2) * 0.1635)) < 1e-5
+    assert abs(float(acc_piv[5, 1])) < 1e-5
+
+    # Stub-test OnnxPolicyRunner internal phase clock for obs_dim=52 (without needing onnxruntime)
+    runner_stub = object.__new__(sim2sim_mod.OnnxPolicyRunner)
+    runner_stub.obs_dim = 52
+    runner_stub.goal_dim = 40
+    runner_stub.H = 8
+    runner_stub.act_dim = 16
+    runner_stub.action_clip = 3.0
+    runner_stub.leg_idx = list(range(12))
+    runner_stub.default_q_leg = np.zeros(12, dtype=np.float32)
+    runner_stub.leg_action_scales = np.full(12, 0.3, dtype=np.float32)
+    runner_stub.action_scale_wheel = 12.0
+    runner_stub.wheel_vel_limit = 50.0
+    runner_stub.use_gait_phase = True
+    runner_stub.pivot_step_freq = 1.6
+    runner_stub._expects_scan = False
+    runner_stub.obs_hist = np.zeros((1, 8, 52), dtype=np.float32)
+    runner_stub.a_prev = np.zeros(16, dtype=np.float32)
+    runner_stub.phi = 0.0
+    runner_stub._initialized = False
+
+    class _DummySess:
+        def run(self, _out, feed):
+            assert feed["obs_hist"].shape == (1, 8, 52)
+            return [np.zeros((1, 16), dtype=np.float32)]
+
+    runner_stub.session = _DummySess()
+    g_piv = np.tile(np.array([0.0, 0.0, 0.8, 0.56], dtype=np.float32), 10)
+    g_std = np.tile(np.array([0.0, 0.0, 0.0, 0.56], dtype=np.float32), 10)
+    z12, z4, z3 = np.zeros(12, np.float32), np.zeros(4, np.float32), np.zeros(3, np.float32)
+    runner_stub.infer(z12, z12, z4, z3, np.array([0, 0, -1], np.float32), g_piv)
+    assert abs(runner_stub.phi - (2.0 * math.pi * 1.6 * 0.02)) < 1e-6
+    assert abs(float(runner_stub.obs_hist[0, -1, 50])) < 1e-6 and abs(float(runner_stub.obs_hist[0, -1, 51]) - 1.0) < 1e-6
+    runner_stub.infer(z12, z12, z4, z3, np.array([0, 0, -1], np.float32), g_piv)
+    assert float(runner_stub.obs_hist[0, -1, 50]) > 0.15
+    runner_stub.infer(z12, z12, z4, z3, np.array([0, 0, -1], np.float32), g_std)
+    assert runner_stub.phi == 0.0 and float(runner_stub.obs_hist[0, -1, 50]) == 0.0 and float(runner_stub.obs_hist[0, -1, 51]) == 0.0
 
     # 3. Verify JSON deploy metadata key parity between export_onnx.py and sim2sim_mujoco.py
     export_lits = _extract_string_literals(export_tree)
@@ -959,10 +1013,15 @@ def test_command_lib_b2w() -> None:
     ev_pg = CommandLib.eval_suite_playground(device="cpu", z_stand=0.56)
     assert len(ev_b2w.names) == 7 and len(ev_flat.names) == 5 and len(ev_pg.names) == 5
 
-    # Centripetal reference acceleration check on slalom_turn (clip 2 of flat suite)
+    # Arm-mount reference acceleration check on slalom_turn (clip 2 of flat suite)
+    from supermimic_b2w.spec import CONTROL_DT, DEFAULT_BACK_OFFSET
+
     s = int(ev_flat.clip_start[2]) + 100
     vx, _, wz, _ = ev_flat.cmd[s]
-    assert abs(float(ev_flat.acc_ref[s, 1]) - float(vx * wz)) < 1e-4
+    dwz = float(torch.clamp((ev_flat.cmd[s, 2] - ev_flat.cmd[s - 1, 2]) / CONTROL_DT, -4.0, 4.0))
+    r_x = float(DEFAULT_BACK_OFFSET[0])
+    assert abs(float(ev_flat.acc_ref[s, 0]) - float(-(wz**2) * r_x)) < 1e-3
+    assert abs(float(ev_flat.acc_ref[s, 1]) - float(vx * wz + dwz * r_x)) < 1e-4
 
     g = ev_b2w.goal(torch.tensor([0, 10, 649]), K=10)
     assert g.shape == (3, 40)
@@ -1018,8 +1077,10 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
     xi = torch.tensor([[0.75, 0.05, 0.0, 0.0, 0.0, 2.0, 0.25, 1.0, 1.0, 1.0]]).repeat(B, 1)
     xi_n = normalize_xi(xi)
 
-    # Sensor bias preserves unit gravity vector
-    o0 = mdp.obs(S0, torch.zeros(B, 16))
+    # Sensor bias preserves unit gravity vector; obs_dim == 52 with 2-dim gait phase
+    assert mdp.obs_dim == 52
+    o0 = mdp.obs(S0, torch.zeros(B, 16), gait_phase=torch.zeros(B, 2))
+    assert o0.shape == (B, 52)
     o_b = mdp.add_obs_bias(
         o0.unsqueeze(1).repeat(1, Hh, 1),
         q_bias=torch.full((B, 12), 0.02),
@@ -1027,6 +1088,21 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
         w_bias=torch.tensor([[0.03, 0.0, -0.02]]).repeat(B, 1),
     )
     assert torch.allclose(o_b[..., 31:34].norm(dim=-1), torch.ones(B, Hh), atol=1e-5)
+
+    # Wheelbase lower-bound guard gradient flow when front+rear legs tuck under belly (wb < 0.54 m)
+    q_tuck = mdp.default_q_leg.unsqueeze(0).clone().requires_grad_(True)
+    # Tuck front legs backward (+thigh) and rear legs forward (-thigh) -> shrinks wheelbase below 0.54 m
+    q_mod = q_tuck + torch.tensor([[0.0, 0.45, -0.25, 0.0, 0.45, -0.25, 0.0, -0.45, 0.25, 0.0, -0.45, 0.25]])
+    wb_l, wb_r = mdp.wheelbase_lr(q_mod)
+    assert float(wb_l[0]) < 0.54 and float(wb_r[0]) < 0.54
+    S_tuck = (p[:1], R[:1], v[:1], w[:1], q_mod, qd[:1])
+    r_tuck, _, t_tuck = mdp.reward(
+        S_tuck, S_tuck, torch.zeros(1, dtype=torch.long), torch.zeros(1, 16), torch.zeros(1, 16),
+        phi=torch.tensor([1.0]), terms=True,
+    )
+    assert float(t_tuck["wheelbase_pen"][0]) < -0.05
+    r_tuck.sum().backward()
+    assert q_tuck.grad is not None and float(q_tuck.grad.norm()) > 1e-3
 
     # 2nd-order action acceleration penalty (zig-zag >> linear ramp)
     f0 = torch.zeros(B, dtype=torch.long)
@@ -1223,7 +1299,7 @@ def test_onnx_export_smoke() -> None:
 
     spec = build_spec(CANONICAL_JOINTS)
     default_q = default_joint_pos_for_names(CANONICAL_JOINTS, "cpu")
-    K, Hh, obs_dim = 10, 8, 50
+    K, Hh, obs_dim = 10, 8, 52
     pi = Policy(
         obs_dim, spec.na, CMD_DIM * K, hist=Hh,
         z_dim=32, enc_hidden=(64, 32), scan_dim=TERRAIN_DIM, scan_z_dim=64, scan_hidden=(64, 32), dec_hidden=(128, 64),
@@ -1254,6 +1330,7 @@ def test_onnx_export_smoke() -> None:
         assert os.path.isfile(json_path)
 
         meta = json.loads(Path(json_path).read_text(encoding="utf-8"))
+        assert meta["obs_dim"] == 52 and "gait_phase(2)" in meta["obs_layout"]
         assert meta["scan_dim"] == 77
         assert meta["scan_x_offsets"] == list(SCAN_X_OFFSETS)
         assert meta["scan_y_offsets"] == list(SCAN_Y_OFFSETS)

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ from .spec import (
     KP_CALF,
     KP_HIP,
     KP_THIGH,
+    PIVOT_STEP_FREQ,
     SIM_DT,
     VEL_LIMIT_CALF,
     VEL_LIMIT_HIP,
@@ -48,6 +50,7 @@ from .spec import (
     Z_RESET_DEFAULT,
     Z_STAND_DEFAULT,
     RobotSpec,
+    compute_pivot_gate,
 )
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -572,7 +575,7 @@ class B2WSim:
         friction_range: tuple[float, float] | None = (0.35, 1.15),
         restitution_range: tuple[float, float] | None = (0.0, 0.15),
         mass_range: tuple[float, float] = (-8.0, 12.0),
-        delay_substeps_max: int = 3,
+        delay_substeps_max: int = 4,
         kp_range: tuple[float, float] = (0.85, 1.15),
         kd_range: tuple[float, float] = (0.80, 1.20),
         joint_fric_range: tuple[float, float] = (0.5, 2.0),
@@ -684,6 +687,7 @@ class B2WSim:
 
         # Episode & adaptive sampling bookkeeping
         self.f = torch.zeros(self.N, dtype=torch.long, device=dev)
+        self.phi = torch.zeros(self.N, device=dev)
         self.ep_step = torch.zeros(self.N, dtype=torch.long, device=dev)
         self.a_prev = torch.zeros(self.N, spec.na, device=dev)
         self.a_prev2 = torch.zeros(self.N, spec.na, device=dev)
@@ -1184,6 +1188,7 @@ class B2WSim:
         # Do NOT call scene.update(0.0) here: PhysX GPU tensors do not reflect write_root_* until sim.step().
 
         self.f[env_ids] = frames
+        self.phi[env_ids] = 0.0
         self.ep_step[env_ids] = 0
         self.a_prev[env_ids] = 0.0
         self.a_prev2[env_ids] = 0.0
@@ -1245,11 +1250,16 @@ class B2WSim:
             self.sim.step(render=self.render_physics)
             self.scene.update(SIM_DT)
 
+    def gait_phase(self, f: torch.Tensor | None = None, phi: torch.Tensor | None = None) -> torch.Tensor:
+        """2-dim pivot-gated gait clock `[pivot_gate * sin(phi), pivot_gate * cos(phi)]`."""
+        return self.mdp.gait_phase_features(self.f if f is None else f, self.phi if phi is None else phi)
+
     def step(self, a: torch.Tensor, scan_obs: torch.Tensor | None = None) -> dict:
         clip = float(self.spec.action_clip)
         a = torch.clamp(a, -clip, clip)
         S0 = self.state()
         f = self.f.clone()
+        phi0 = self.phi.clone()
         xi = self.xi.clone()
         a_prev = self.a_prev.clone()
         a_prev2 = self.a_prev2.clone()
@@ -1279,7 +1289,7 @@ class B2WSim:
         f1_raw = f + 1
         f1 = torch.minimum(f1_raw, clip_end)
         r, a_back_h, terms = self.mdp.reward(
-            S0, S1, f1, a, a_prev, a_back_prev=a_back_prev, a_prev2=a_prev2, terms=True
+            S0, S1, f1, a, a_prev, a_back_prev=a_back_prev, a_prev2=a_prev2, phi=phi0, terms=True
         )
         term = self.mdp.termination(S1)
         timeout = (f1_raw >= clip_end) | (ep_step + 1 >= self.max_episode_steps)
@@ -1296,6 +1306,7 @@ class B2WSim:
             "a_back": a_back_h.detach().clone(),
             "xi": xi,
             "f": f,
+            "phi": phi0,
             "r": r,
             "term": term,
             "done": done,
@@ -1311,6 +1322,10 @@ class B2WSim:
         self.ep_disc_ret += (self.gamma ** ep_step.float()) * r
         self.ep_ret += r
         self.f = f1
+        cmd_next = self.cmd.cmd_at(f1)
+        pg_next = compute_pivot_gate(cmd_next[:, 0], cmd_next[:, 2])
+        phi_adv = torch.remainder(phi0 + 2.0 * math.pi * PIVOT_STEP_FREQ * self.mdp.dt, 2.0 * math.pi)
+        self.phi = torch.where(pg_next > 0.01, phi_adv, torch.zeros_like(phi0))
         self.ep_step = ep_step + 1
         self.a_prev2 = a_prev
         self.a_prev = a.clone()

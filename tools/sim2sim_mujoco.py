@@ -64,8 +64,17 @@ EFFORT_LIMIT_BY_TYPE: dict[str, float] = {"hip": 200.0, "thigh": 200.0, "calf": 
 DEFAULT_JOINT_POS_BY_TYPE: dict[str, float] = {"hip": 0.0, "thigh": 0.8, "calf": -1.5, "foot": 0.0}
 DEFAULT_BACK_OFFSET: tuple[float, float, float] = (0.1635, 0.0, 0.1198)  # Future Kinova Gen3 mount
 Z_STAND_DEFAULT: float = 0.56
-Z_RESET_DEFAULT: float = 0.62
+Z_RESET_DEFAULT: float = 0.58
 TERM_HEIGHT_DEFAULT: float = 0.30
+PIVOT_STEP_FREQ: float = 1.6
+PIVOT_STEP_HEIGHT: float = 0.045
+
+
+def compute_pivot_gate(vx_cmd: float, wz_cmd: float) -> float:
+    """Smooth gate in [0, 1] matching `supermimic_b2w.spec.compute_pivot_gate`."""
+    g_w = min(1.0, max(0.0, (abs(float(wz_cmd)) - 0.15) / (0.35 - 0.15)))
+    g_v = min(1.0, max(0.0, (0.25 - abs(float(vx_cmd))) / (0.25 - 0.08)))
+    return float(g_w * g_v)
 
 # B2-W heading-frame elevation scan grid (11x7 = 77 points, 1:1 with supermimic_b2w/terrain.py)
 SCAN_X_OFFSETS: tuple[float, ...] = (
@@ -204,14 +213,21 @@ class OnnxPolicyRunner:
                 f"ONNX graph expects 'scan' input, but metadata scan_dim=0 in {self.meta_path}"
             )
 
+        self.obs_layout: list[str] = list(self.meta.get("obs_layout", []))
+        self.use_gait_phase: bool = (self.obs_dim == 52) or ("gait_phase(2)" in self.obs_layout)
+        self.pivot_step_freq: float = float(
+            self.meta.get("pivot_step_freq", self.spec.get("pivot_step_freq", PIVOT_STEP_FREQ))
+        )
         self.obs_hist = np.zeros((1, self.H, self.obs_dim), dtype=np.float32)
         self.a_prev = np.zeros(self.act_dim, dtype=np.float32)
+        self.phi: float = 0.0
         self._initialized = False
 
     def reset(self) -> None:
-        """Reset rolling observation history and previous action buffer at episode/run start."""
+        """Reset rolling observation history, previous action buffer, and gait phase clock."""
         self.obs_hist.fill(0.0)
         self.a_prev.fill(0.0)
+        self.phi = 0.0
         self._initialized = False
 
     def build_obs(
@@ -221,19 +237,21 @@ class OnnxPolicyRunner:
         qd_wheel: np.ndarray,
         w_b: np.ndarray,
         g_b: np.ndarray,
+        gait_phase: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Assemble 50-dim B2-W proprioceptive observation vector matching training `obs_layout`."""
-        return np.concatenate(
-            [
-                (np.asarray(q_leg, dtype=np.float32) - self.default_q_leg),
-                np.asarray(qd_leg, dtype=np.float32),
-                np.asarray(qd_wheel, dtype=np.float32),
-                np.asarray(w_b, dtype=np.float32),
-                np.asarray(g_b, dtype=np.float32),
-                self.a_prev.astype(np.float32),
-            ],
-            axis=0,
-        )
+        """Assemble 50- or 52-dim B2-W proprioceptive observation vector matching training `obs_layout`."""
+        parts = [
+            (np.asarray(q_leg, dtype=np.float32) - self.default_q_leg),
+            np.asarray(qd_leg, dtype=np.float32),
+            np.asarray(qd_wheel, dtype=np.float32),
+            np.asarray(w_b, dtype=np.float32),
+            np.asarray(g_b, dtype=np.float32),
+            self.a_prev.astype(np.float32),
+        ]
+        if self.use_gait_phase:
+            gp = np.zeros(2, dtype=np.float32) if gait_phase is None else np.asarray(gait_phase, dtype=np.float32).reshape(2)
+            parts.append(gp)
+        return np.concatenate(parts, axis=0)
 
     def infer(
         self,
@@ -259,7 +277,17 @@ class OnnxPolicyRunner:
         Returns:
             (a_clipped, q_leg_tgt, v_wheel_tgt)
         """
-        obs = self.build_obs(q_leg, qd_leg, qd_wheel, w_b, g_b)
+        goal_in = np.asarray(goal, dtype=np.float32).reshape(1, self.goal_dim)
+        gait_phase = None
+        if self.use_gait_phase:
+            pg = compute_pivot_gate(float(goal_in[0, 0]), float(goal_in[0, 2]))
+            gait_phase = np.array([pg * math.sin(self.phi), pg * math.cos(self.phi)], dtype=np.float32)
+            if pg > 0.01:
+                self.phi = (self.phi + 2.0 * math.pi * self.pivot_step_freq * CONTROL_DT) % (2.0 * math.pi)
+            else:
+                self.phi = 0.0
+
+        obs = self.build_obs(q_leg, qd_leg, qd_wheel, w_b, g_b, gait_phase=gait_phase)
         if not self._initialized:
             self.obs_hist[0, :, :] = obs[None, :]
             self._initialized = True
@@ -267,7 +295,6 @@ class OnnxPolicyRunner:
             self.obs_hist[0, :-1, :] = self.obs_hist[0, 1:, :]
             self.obs_hist[0, -1, :] = obs
 
-        goal_in = np.asarray(goal, dtype=np.float32).reshape(1, self.goal_dim)
         feed: dict[str, np.ndarray] = {"obs_hist": self.obs_hist, "goal": goal_in}
         if self._expects_scan:
             if scan is None:
@@ -837,14 +864,21 @@ def build_eval_commands(
     ]
 
 
-def compute_ref_acc(cmd_clip: np.ndarray, dt: float = CONTROL_DT) -> np.ndarray:
+def compute_ref_acc(
+    cmd_clip: np.ndarray,
+    dt: float = CONTROL_DT,
+    r_back: tuple[float, float, float] = DEFAULT_BACK_OFFSET,
+) -> np.ndarray:
     vx, vy, wz = cmd_clip[:, 0], cmd_clip[:, 1], cmd_clip[:, 2]
     dvx = np.zeros_like(vx)
     dvy = np.zeros_like(vy)
+    dwz = np.zeros_like(wz)
     if len(vx) > 1:
         dvx[1:] = np.clip((vx[1:] - vx[:-1]) / dt, -3.0, 3.0)
         dvy[1:] = np.clip((vy[1:] - vy[:-1]) / dt, -2.0, 2.0)
-    return np.stack([dvx - vy * wz, dvy + vx * wz, np.zeros_like(vx)], axis=-1)
+        dwz[1:] = np.clip((wz[1:] - wz[:-1]) / dt, -4.0, 4.0)
+    r_x = float(r_back[0])
+    return np.stack([dvx - vy * wz - (wz ** 2) * r_x, dvy + vx * wz + dwz * r_x, np.zeros_like(vx)], axis=-1)
 
 
 def _yaw_mat(R: np.ndarray) -> np.ndarray:
@@ -1778,6 +1812,8 @@ def run_suite_mujoco(
             ab_norms, azs, ab_errs, alpha_xys, jerks = [], [], [], [], []
             hip_devs_sq, hip_max_deg, leg_devs_sq, leg_syms_sq = [], 0.0, [], []
             da1s, da2s = [], []
+            min_wb_m = 10.0
+            wheel_sat_steps = 0
             tau_max = {"hip": 0.0, "thigh": 0.0, "calf": 0.0, "wheel": 0.0}
             tr_t, tr_vx, tr_vxc, tr_wz, tr_wzc, tr_az = [], [], [], [], [], []
             tr_tilt, tr_hip, tr_hg, tr_zm, tr_zm_ref, tr_z_rigid = [], [], [], [], [], []
@@ -1814,6 +1850,8 @@ def run_suite_mujoco(
                 tu = env.step_control(a_cur, a_prev_applied, delay_sub=delay_sub, push_dv=push_dv)
                 for tk in tau_max:
                     tau_max[tk] = max(tau_max[tk], tu[tk])
+                if tu["wheel"] >= 0.98:
+                    wheel_sat_steps += 1
 
                 s1 = env.read_state()
                 p1, R1, v1, wb1, ww1, q1 = s1["p"], s1["R"], s1["v"], s1["w_b"], s1["w_w"], s1["q_leg"]
@@ -1849,6 +1887,10 @@ def run_suite_mujoco(
                 hip_rms_now = math.sqrt(float(np.mean(np.degrees(hip_dev) ** 2)))
                 th_q = q1[fk_thigh]
                 ca_q = q1[fk_calf]
+                x_h = -0.35 * np.sin(th_q) - 0.35 * np.sin(th_q + ca_q)
+                wb_l = (0.3285 + float(x_h[0])) - (-0.3285 + float(x_h[2]))
+                wb_r = (0.3285 + float(x_h[1])) - (-0.3285 + float(x_h[3]))
+                min_wb_m = min(min_wb_m, min(wb_l, wb_r))
                 sym_sq = 0.25 * (
                     (th_q[0] - th_q[1]) ** 2 + (th_q[2] - th_q[3]) ** 2
                     + (ca_q[0] - ca_q[1]) ** 2 + (ca_q[2] - ca_q[3]) ** 2
@@ -1859,19 +1901,20 @@ def run_suite_mujoco(
                 a_prev2 = a_prev_applied.copy()
                 a_prev_applied = a_cur.copy()
 
-                vxc_now = float(cmd_clip[step_i, 0])
-                wzc_now = float(cmd_clip[step_i, 2])
+                c_idx_next = min(step_i + 1, T - 1)
+                vxc_now = float(cmd_clip[c_idx_next, 0])
+                wzc_now = float(cmd_clip[c_idx_next, 2])
                 vx_err = v_fwd - vxc_now
                 vx_e.append(vx_err)
                 if vxc_now > 0.35:
                     vx_drops.append(max(0.0, vxc_now - v_fwd))
                 wz_e.append(float(wb1[2]) - wzc_now)
-                h_e.append(float(p1[2]) - (hs + float(cmd_clip[step_i, 3])))
+                h_e.append(float(p1[2]) - (hs + float(cmd_clip[c_idx_next, 3])))
                 zm_e.append(z_mount - z_mount_ref)
                 tilts.append(tilt_deg)
                 ab_norms.append(float(np.linalg.norm(a_mount_h)))
                 azs.append(float(a_mount_h[2]))
-                ab_errs.append(float(np.linalg.norm(a_mount_h - acc_ref[step_i])))
+                ab_errs.append(float(np.linalg.norm(a_mount_h - acc_ref[c_idx_next])))
                 alpha_xys.append(float(math.hypot(float(alpha_b[0]), float(alpha_b[1]))))
                 jerks.append(jerk)
                 hip_devs_sq.append(hip_rms_now**2)
@@ -1922,6 +1965,7 @@ def run_suite_mujoco(
             vx_e_arr = np.asarray(vx_e, dtype=np.float64)
             a_rms = float(np.sqrt(np.mean(np.square(ab_norms))))
             az_rms = float(np.sqrt(np.mean(np.square(az_arr))))
+            steady_az_rms = float(np.sqrt(np.mean(np.square(az_arr[25:])))) if len(az_arr) > 25 else az_rms
             a_err_rms = float(np.sqrt(np.mean(np.square(ab_errs))))
             a_p95 = float(np.percentile(ab_norms, 95))
             per_clip[cname] = {
@@ -1935,6 +1979,7 @@ def run_suite_mujoco(
                 # Emit both a_mount_* (primary B2-W) and a_back_* (legacy compatibility)
                 "a_mount_rms": a_rms,
                 "a_mount_z_rms": az_rms,
+                "steady_a_mount_z_rms": steady_az_rms,
                 "a_mount_err_rms": a_err_rms,
                 "a_mount_p95": a_p95,
                 "a_back_rms": a_rms,
@@ -1945,6 +1990,8 @@ def run_suite_mujoco(
                 "jerk_rms": float(np.sqrt(np.mean(np.square(jerks)))),
                 "hip_dev_rms_deg": float(np.sqrt(np.mean(hip_devs_sq))),
                 "hip_dev_max_deg": float(hip_max_deg),
+                "min_wheelbase_m": float(min_wb_m),
+                "wheel_sat_frac": float(wheel_sat_steps / max(len(azs), 1)),
                 "leg_dev_rms_deg": float(np.sqrt(np.mean(leg_devs_sq))),
                 "leg_sym_rms_deg": float(np.sqrt(np.mean(leg_syms_sq))),
                 "da1_rms": float(np.sqrt(np.mean(np.square(da1s)))),
@@ -1980,6 +2027,7 @@ def run_suite_mujoco(
         "tilt_rms_deg": float(np.mean([v["tilt_rms_deg"] for v in vals])),
         "a_mount_rms": mean_a_rms,
         "a_mount_z_rms": mean_az_rms,
+        "steady_a_mount_z_rms": float(np.mean([v["steady_a_mount_z_rms"] for v in vals])),
         "a_mount_err_rms": mean_a_err,
         "a_mount_p95": mean_a_p95,
         "a_back_rms": mean_a_rms,
@@ -1990,6 +2038,8 @@ def run_suite_mujoco(
         "jerk_rms": float(np.mean([v["jerk_rms"] for v in vals])),
         "hip_dev_rms_deg": float(np.mean([v["hip_dev_rms_deg"] for v in vals])),
         "hip_dev_max_deg": float(np.max([v["hip_dev_max_deg"] for v in vals])),
+        "min_wheelbase_m": float(np.min([v["min_wheelbase_m"] for v in vals])),
+        "wheel_sat_frac": float(np.mean([v["wheel_sat_frac"] for v in vals])),
         "leg_dev_rms_deg": float(np.mean([v["leg_dev_rms_deg"] for v in vals])),
         "leg_sym_rms_deg": float(np.mean([v["leg_sym_rms_deg"] for v in vals])),
         "da1_rms": float(np.mean([v["da1_rms"] for v in vals])),

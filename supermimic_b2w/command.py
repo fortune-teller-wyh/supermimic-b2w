@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover - allow pure-NumPy eval suite inspection
 if TYPE_CHECKING:
     import torch as _torch
 
-from .spec import CONTROL_DT, Z_STAND_DEFAULT
+from .spec import CONTROL_DT, DEFAULT_BACK_OFFSET, Z_STAND_DEFAULT
 
 BIN_FRAMES = 50      # 1.0 s per adaptive sampling bin (@ 50 Hz)
 CMD_DIM = 4          # (vx, vy, wz, h)
@@ -231,8 +231,12 @@ def make_eval_suite_playground_np(
     return clips, names
 
 
-def compute_ref_acc(cmd_clip: _torch.Tensor, dt: float = CONTROL_DT) -> _torch.Tensor:
-    """Compute heading-frame reference acceleration (ax_ref, ay_ref, 0) for a single clip (T, 4)."""
+def compute_ref_acc(
+    cmd_clip: _torch.Tensor,
+    dt: float = CONTROL_DT,
+    r_back: tuple[float, float, float] = DEFAULT_BACK_OFFSET,
+) -> _torch.Tensor:
+    """Compute heading-frame reference acceleration (ax_ref, ay_ref, 0) at the arm mount `r_back`."""
     if torch is None:
         raise ImportError("PyTorch is required for compute_ref_acc().")
     vx = cmd_clip[:, 0]
@@ -240,14 +244,18 @@ def compute_ref_acc(cmd_clip: _torch.Tensor, dt: float = CONTROL_DT) -> _torch.T
     wz = cmd_clip[:, 2]
     dvx = torch.zeros_like(vx)
     dvy = torch.zeros_like(vy)
+    dwz = torch.zeros_like(wz)
     if cmd_clip.shape[0] > 1:
         dvx[1:] = (vx[1:] - vx[:-1]) / dt
         dvy[1:] = (vy[1:] - vy[:-1]) / dt
+        dwz[1:] = (wz[1:] - wz[:-1]) / dt
     # Clamp rare step impulses so reference acceleration stays physically realizable for 82 kg B2-W
     dvx = dvx.clamp(-3.0, 3.0)
     dvy = dvy.clamp(-2.0, 2.0)
-    ax_ref = dvx - vy * wz
-    ay_ref = dvy + vx * wz
+    dwz = dwz.clamp(-4.0, 4.0)
+    r_x = float(r_back[0])
+    ax_ref = dvx - vy * wz - (wz ** 2) * r_x
+    ay_ref = dvy + vx * wz + dwz * r_x
     az_ref = torch.zeros_like(vx)
     return torch.stack((ax_ref, ay_ref, az_ref), dim=-1)
 
@@ -363,12 +371,14 @@ class CommandLib:
                         tgt = torch.tensor([0.0, 0.0, 0.0, randu(*height)], dtype=torch.float32)
                     else:
                         mode = torch.rand(1, generator=g).item()
-                        if mode < 0.40:
+                        if mode < 0.36:
                             # Steady/varying straight cruise (emphasizes threshold & gravel stability)
                             tgt = torch.tensor([randu(*lin_vel_x), 0.0, 0.0, randu(*height)], dtype=torch.float32)
                         elif mode < 0.58:
-                            # Pure in-place pivot turn
-                            tgt = torch.tensor([0.0, 0.0, randu(*ang_vel_z), randu(*height)], dtype=torch.float32)
+                            # Pure in-place pivot turn (~22% -> trains gentle diagonal stepping & transitions)
+                            wz_lo = max(-1.0, float(ang_vel_z[0]))
+                            wz_hi = min(1.0, float(ang_vel_z[1]))
+                            tgt = torch.tensor([0.0, 0.0, randu(wz_lo, wz_hi), randu(*height)], dtype=torch.float32)
                         elif mode < 0.76:
                             # Turning arc
                             tgt = torch.tensor(

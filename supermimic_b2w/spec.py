@@ -68,7 +68,29 @@ ACTION_CLIP = 3.0
 
 # Nominal standing and reset heights [m] (default pose thigh=0.8, calf=-1.5 gives z_touch=0.6244 m)
 Z_STAND_DEFAULT = 0.56
-Z_RESET_DEFAULT = 0.62
+Z_RESET_DEFAULT = 0.58
+
+# Route-2 hybrid turning: gentle diagonal trot stepping during in-place pivot (|vx| ~ 0, |wz| > 0.2)
+PIVOT_STEP_FREQ = 1.6        # Hz
+PIVOT_STEP_HEIGHT = 0.045    # m target wheel clearance during pivot swing
+
+
+def compute_pivot_gate(vx_cmd, wz_cmd):
+    """Smooth gate in [0, 1]: 1.0 during in-place pivot (|vx|<=0.08, |wz|>=0.35), 0.0 at standstill or cruise."""
+    if torch is not None and (torch.is_tensor(vx_cmd) or torch.is_tensor(wz_cmd)):
+        vx_t = vx_cmd if torch.is_tensor(vx_cmd) else torch.as_tensor(vx_cmd, device=wz_cmd.device, dtype=wz_cmd.dtype)
+        wz_t = wz_cmd if torch.is_tensor(wz_cmd) else torch.as_tensor(wz_cmd, device=vx_t.device, dtype=vx_t.dtype)
+        g_w = ((wz_t.abs() - 0.15) / (0.35 - 0.15)).clamp(0.0, 1.0)
+        g_v = ((0.25 - vx_t.abs()) / (0.25 - 0.08)).clamp(0.0, 1.0)
+        return g_w * g_v
+    import numpy as np
+
+    vx_a = np.asarray(vx_cmd, dtype=np.float64)
+    wz_a = np.asarray(wz_cmd, dtype=np.float64)
+    g_w = np.clip((np.abs(wz_a) - 0.15) / (0.35 - 0.15), 0.0, 1.0)
+    g_v = np.clip((0.25 - np.abs(vx_a)) / (0.25 - 0.08), 0.0, 1.0)
+    out = g_w * g_v
+    return float(out) if out.ndim == 0 else out
 
 # Future Kinova Gen3 arm mount reference point in `base_link` frame [m].
 # Minimizing linear + angular acceleration at this point directly stabilizes a future top-mounted arm.
@@ -223,6 +245,8 @@ class RobotSpec:
             "sensor_extrinsics": {k: list(v) for k, v in self.sensor_extrinsics.items()},
             "z_stand_default": float(Z_STAND_DEFAULT),
             "z_reset_default": float(Z_RESET_DEFAULT),
+            "pivot_step_freq": float(PIVOT_STEP_FREQ),
+            "pivot_step_height": float(PIVOT_STEP_HEIGHT),
             "wheel_radius": float(WHEEL_RADIUS),
             "wheel_half_width": float(WHEEL_HALF_WIDTH),
             "sim_dt": float(self.sim_dt),

@@ -124,7 +124,7 @@ if [[ "${SKIP_TRAIN}" -eq 0 ]]; then
     --restitution_range 0.0 0.15 \
     --mass_range -8.0 12.0 \
     --com_random 0.06 0.05 0.04 \
-    --delay_substeps_max 3 \
+    --delay_substeps_max 4 \
     --kp_range 0.85 1.15 \
     --kd_range 0.80 1.20 \
     --joint_fric_range 0.5 2.0 \
@@ -135,7 +135,7 @@ if [[ "${SKIP_TRAIN}" -eq 0 ]]; then
     --w_bias_max 0.04 \
     --const_goal_frac 0.30 \
     --z_stand 0.56 \
-    --z_reset 0.62 \
+    --z_reset 0.58 \
     --lin_vel_x -1.0 1.2 \
     --ang_vel_z -1.2 1.2 \
     --hip_action_scale 0.12 \

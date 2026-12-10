@@ -43,6 +43,7 @@ class ReplayBuffer:
             "xi": (xi_dim, f),
             "r": ((), f),
             "f": ((), torch.long),
+            "phi": ((), f),
             "ep_step": ((), torch.int32),
             "done": ((), torch.bool),
             "term": ((), torch.bool),
@@ -101,8 +102,8 @@ class ReplayBuffer:
         hrows = self._row(age.unsqueeze(-1) - back)
         henv = env.unsqueeze(-1).expand_as(hrows)
 
-        start_keys = ["s", "a_prev", "a_prev2", "a_back", "xi", "f"]
-        hist_keys = ["s", "a_prev"]
+        start_keys = ["s", "a_prev", "a_prev2", "a_back", "xi", "f", "phi"]
+        hist_keys = ["s", "a_prev", "f", "phi"]
         if self.terrain_dim > 0:
             start_keys.append("relief")
         if self.scan_dim > 0:

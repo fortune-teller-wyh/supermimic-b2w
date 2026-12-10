@@ -27,6 +27,7 @@ from .spec import (
     EFFORT_LIMIT_WHEEL,
     HIP_OFFSETS_B,
     KD_WHEEL,
+    PIVOT_STEP_HEIGHT,
     THIGH_LENGTH,
     THIGH_Y_OFFSET,
     WHEEL_HALF_WIDTH,
@@ -34,6 +35,7 @@ from .spec import (
     WHEEL_VEL_LIMIT,
     WHEEL_Y_EXTRA,
     RobotSpec,
+    compute_pivot_gate,
 )
 from .terrain import SCAN_CLIP, ScanNoiseCfg
 
@@ -96,8 +98,8 @@ class RewardCfg:
     # --- Motion, anti-splay posture & B2-W 82 kg actuator regularization ---
     w_lin_vel_z: float = -0.60
     w_ang_vel_xy: float = -0.08
-    w_leg_pos: float = -0.35          # thigh/calf posture return (relaxed 55% on thresholds/rough)
-    w_leg_sym: float = -0.60          # L/R leg symmetry (relaxed automatically on oblique/moguls)
+    w_leg_pos: float = -0.85          # thigh/calf posture return (relaxed 55% on bumps & 50% during pivot step)
+    w_leg_sym: float = -0.60          # L/R leg symmetry (relaxed on oblique/moguls & during pivot diagonal step)
     w_hip_pos: float = -8.00          # strong always-on anti-splay hip abduction constraint
     w_hip_vel: float = -0.08          # damp lateral hip chatter
     w_leg_vel: float = -0.005
@@ -106,6 +108,15 @@ class RewardCfg:
     w_action_acc: float = -0.025      # 2nd-order action acceleration ||a_t - 2a_{t-1} + a_{t-2}||^2
     w_joint_torque: float = -2.0e-6   # scaled for 82 kg B2-W torques (~6x Go2-W -> ~36x tau^2)
     w_wheel_power: float = -1.0e-4    # positive wheel mechanical power regularization
+
+    # --- Wheelbase protection & Route-2 gentle diagonal pivot stepping ---
+    w_wheelbase: float = -120.0       # hard-style soft wheelbase guard (active across ALL modes)
+    wb_min: float = 0.54              # minimum longitudinal wheelbase [m] (nominal = 0.657 m)
+    wb_max: float = 0.80              # maximum longitudinal wheelbase [m] (prevents fore-aft over-splay)
+    w_pivot_step: float = 1.6         # exp tracking reward for diagonal wheel clearance during in-place pivot
+    sigma_pivot_step: float = 0.025   # clearance tracking width [m]
+    w_pivot_step_sq: float = -25.0    # quadratic clearance tracking penalty during in-place pivot
+    pivot_step_height: float = PIVOT_STEP_HEIGHT  # 0.045 m gentle lift height
 
     # --- Joint limits, standstill & terrain-gated rolling discipline ---
     w_dof_limits: float = -1.50       # soft joint position limit penalty (0.9x URDF limits)
@@ -265,14 +276,14 @@ class MDP:
         self.default_q_leg = self.default_q[self.leg_idx_t]
 
         # Proprioceptive observation noise (realistic B2-W encoders + IMU)
-        # obs layout: [q_leg - q0 (12), qd_leg (12), qd_wheel (4), w_b (3), g_b (3), a_prev (16)] = 50
+        # obs layout: [q_leg - q0 (12), qd_leg (12), qd_wheel (4), w_b (3), g_b (3), a_prev (16), gait_phase (2)] = 52
         noise = torch.zeros(self.obs_dim, device=self.dev)
         noise[: self.nq] = 0.01
         noise[self.nq : self.nq + self.spec.nl] = 0.35
         noise[self.nq + self.spec.nl : self.nq + self.nd] = 0.80
         noise[self.nq + self.nd : self.nq + self.nd + 3] = 0.15
         noise[self.nq + self.nd + 3 : self.nq + self.nd + 6] = 0.03
-        # a_prev has zero noise
+        # a_prev(16) and gait_phase(2) have zero noise
         self.obs_noise = noise
         self.scan_noise = 0.012
 
@@ -320,8 +331,8 @@ class MDP:
 
     @property
     def obs_dim(self) -> int:
-        # q_leg_rel(12) + qd_all(16) + w_b(3) + g_b(3) + a_prev(16) = 50
-        return self.nq + self.nd + 6 + self.na
+        # q_leg_rel(12) + qd_all(16) + w_b(3) + g_b(3) + a_prev(16) + gait_phase(2) = 52
+        return self.nq + self.nd + 6 + self.na + 2
 
     @property
     def critic_extra(self) -> int:
@@ -360,12 +371,25 @@ class MDP:
         qd = torch.maximum(torch.minimum(qd, self.qd_max), -self.qd_max)
         return (p, R, v, w, q, qd)
 
-    def obs(self, S, a_prev: torch.Tensor) -> torch.Tensor:
+    def gait_phase_features(self, f: torch.Tensor, phi: torch.Tensor) -> torch.Tensor:
+        """2-dim pivot-gated gait clock `[pivot_gate * sin(phi), pivot_gate * cos(phi)]`."""
+        cmd = self.cmd.cmd_at(f)
+        pg = compute_pivot_gate(cmd[..., 0], cmd[..., 2])
+        return torch.stack((pg * torch.sin(phi), pg * torch.cos(phi)), dim=-1)
+
+    def obs(
+        self,
+        S,
+        a_prev: torch.Tensor,
+        gait_phase: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         _, R, _, w, q, qd = S
         Rt = R.transpose(-1, -2)
         w_b = (Rt @ w.unsqueeze(-1)).squeeze(-1)
         g_b = -R[..., 2, :]  # projected gravity vector in body frame (upright -> [0, 0, -1])
-        return torch.cat((q - self.default_q_leg, qd, w_b, g_b, a_prev), dim=-1)
+        if gait_phase is None:
+            gait_phase = torch.zeros(*a_prev.shape[:-1], 2, device=a_prev.device, dtype=a_prev.dtype)
+        return torch.cat((q - self.default_q_leg, qd, w_b, g_b, a_prev, gait_phase), dim=-1)
 
     def add_noise(self, o: torch.Tensor) -> torch.Tensor:
         return o + (2.0 * torch.rand_like(o) - 1.0) * self.obs_noise
@@ -450,11 +474,8 @@ class MDP:
     def back_accel(self, S0, S1) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         return compute_back_acceleration(S0, S1, self.r_back_b, dt=self.dt)
 
-    def wheel_geometry(self, p: torch.Tensor, R: torch.Tensor, q: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Exact differentiable 4-wheel centers in world frame (..., 4, 3) and vertical half-extents (..., 4).
-
-        Uses official Unitree B2-W URDF link lengths (thigh=0.350, calf=0.350, wheel R=0.1129, w/2=0.025).
-        """
+    def wheel_body_positions(self, q: torch.Tensor) -> torch.Tensor:
+        """Exact differentiable 4-wheel centers in body frame (..., 4, 3) ordered (FL, FR, RL, RR)."""
         hip = q[..., self._fk_hip]      # (..., 4)
         thigh = q[..., self._fk_thigh]  # (..., 4)
         calf = q[..., self._fk_calf]    # (..., 4)
@@ -464,15 +485,28 @@ class MDP:
         y_h = self._leg_side * (THIGH_Y_OFFSET + WHEEL_Y_EXTRA)
 
         ch, sh = torch.cos(hip), torch.sin(hip)
-        p_b = torch.stack(
+        return torch.stack(
             (
                 x_h + self._hip_off_b[:, 0],
                 y_h * ch - z_h * sh + self._hip_off_b[:, 1],
                 y_h * sh + z_h * ch + self._hip_off_b[:, 2],
             ),
             dim=-1,
-        )  # (..., 4, 3)
+        )
 
+    def wheelbase_lr(self, q: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Left `(FL_x - RL_x)` and right `(FR_x - RR_x)` longitudinal wheelbases in body frame [m]."""
+        p_b = self.wheel_body_positions(q)
+        return p_b[..., 0, 0] - p_b[..., 2, 0], p_b[..., 1, 0] - p_b[..., 3, 0]
+
+    def wheel_geometry(self, p: torch.Tensor, R: torch.Tensor, q: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Exact differentiable 4-wheel centers in world frame (..., 4, 3) and vertical half-extents (..., 4).
+
+        Uses official Unitree B2-W URDF link lengths (thigh=0.350, calf=0.350, wheel R=0.1129, w/2=0.025).
+        """
+        hip = q[..., self._fk_hip]
+        ch, sh = torch.cos(hip), torch.sin(hip)
+        p_b = self.wheel_body_positions(q)
         p_w = p.unsqueeze(-2) + torch.einsum("...ij,...kj->...ki", R, p_b)
         axle_z = R[..., 2, 1].unsqueeze(-1) * ch + R[..., 2, 2].unsqueeze(-1) * sh
         radius_z = WHEEL_RADIUS * torch.sqrt((1.0 - axle_z * axle_z).clamp_min(1e-6)) + WHEEL_HALF_WIDTH * axle_z.abs()
@@ -488,6 +522,7 @@ class MDP:
         a_back_prev: torch.Tensor | None = None,
         a_prev2: torch.Tensor | None = None,
         relief_true: torch.Tensor | None = None,
+        phi: torch.Tensor | None = None,
         terms: bool = False,
     ):
         """Analytic differentiable reward combining steady tracking, smooth arm-mount suspension, and anti-splay."""
@@ -497,6 +532,7 @@ class MDP:
         acc_ref = self.cmd.acc_ref_at(f1)
 
         vx_cmd, vy_cmd, wz_cmd, h_cmd = cmd[..., 0], cmd[..., 1], cmd[..., 2], cmd[..., 3]
+        pivot_gate = compute_pivot_gate(vx_cmd, wz_cmd)
         Rt = R.transpose(-1, -2)
         v_b = (Rt @ v.unsqueeze(-1)).squeeze(-1)
         w_b = (Rt @ w.unsqueeze(-1)).squeeze(-1)
@@ -540,7 +576,8 @@ class MDP:
 
         acc_metric = a_err_x**2 + a_err_y**2 + 4.0 * a_z**2
         r_smooth_acc = c.w_smooth_acc_exp * torch.exp(-acc_metric / c.sigma_smooth_acc)
-        r_acc_z = c.w_back_acc_z * (a_z**2)
+        # Slightly relax vertical accel penalty during gentle in-place pivot stepping so 4.5 cm lift isn't suppressed
+        r_acc_z = c.w_back_acc_z * (1.0 - 0.35 * pivot_gate) * (a_z**2)
         r_acc_xy = c.w_back_acc_xy * (a_err_x**2 + a_err_y**2)
         r_ang_acc_xy = c.w_back_ang_acc_xy * alpha_xy_sq
 
@@ -568,7 +605,21 @@ class MDP:
         r_hip_pos = c.w_hip_pos * (hip_dev**2).sum(-1)
         r_hip_vel = c.w_hip_vel * (qd_hip**2).sum(-1)
 
-        if self._has_fk and (c.w_wheel_lift != 0.0 or c.w_rolling_leg_motion != 0.0 or self.terrain is not None):
+        if self._has_fk and (
+            c.w_wheel_lift != 0.0
+            or c.w_rolling_leg_motion != 0.0
+            or c.w_wheelbase != 0.0
+            or c.w_pivot_step != 0.0
+            or self.terrain is not None
+        ):
+            p_b = self.wheel_body_positions(q)
+            wb_l = p_b[..., 0, 0] - p_b[..., 2, 0]
+            wb_r = p_b[..., 1, 0] - p_b[..., 3, 0]
+            min_wb = torch.minimum(wb_l, wb_r).detach()
+            wb_lo_viol = (c.wb_min - wb_l).clamp_min(0.0) ** 2 + (c.wb_min - wb_r).clamp_min(0.0) ** 2
+            wb_hi_viol = (wb_l - c.wb_max).clamp_min(0.0) ** 2 + (wb_r - c.wb_max).clamp_min(0.0) ** 2
+            r_wheelbase = c.w_wheelbase * (wb_lo_viol + 0.5 * wb_hi_viol)
+
             wheel_p_w, wheel_rz = self.wheel_geometry(p, R, q)  # (..., 4, 3), (..., 4)
             if self.terrain is not None:
                 full_rel = relief_true if relief_true is not None else self.terrain.relief(p, R)
@@ -578,11 +629,11 @@ class MDP:
                 body_relief = torch.zeros_like(v_fwd)
                 wheel_hg = torch.zeros_like(wheel_rz)
 
-            # Relax thigh/calf posture return up to 55% over thresholds & bumps for generous suspension stroke
-            flex_mult = 1.0 - 0.55 * (body_relief / 0.06).clamp(0.0, 1.0)
+            # Relax thigh/calf posture return up to 55% on bumps and 50% during in-place pivot stepping
+            flex_mult = (1.0 - 0.55 * (body_relief / 0.06).clamp(0.0, 1.0)) * (1.0 - 0.50 * pivot_gate)
             r_leg_pos = c.w_leg_pos * flex_mult * (flex_dev**2).sum(-1)
 
-            # L/R leg symmetry: strong on flat/orthogonal obstacles, relaxed on oblique thresholds & moguls
+            # L/R leg symmetry: relaxed on oblique thresholds/moguls AND during diagonal pivot stepping
             th_q = q[..., self._fk_thigh]  # FL, FR, RL, RR
             ca_q = q[..., self._fk_calf]
             sym_sq = (
@@ -592,14 +643,16 @@ class MDP:
                 + (ca_q[..., 2] - ca_q[..., 3]) ** 2
             )
             lr_diff = (wheel_hg[..., 0] - wheel_hg[..., 1]).abs() + (wheel_hg[..., 2] - wheel_hg[..., 3]).abs()
-            sym_mult = 1.0 - 0.85 * (lr_diff / 0.06).clamp(0.0, 1.0)
+            sym_relax = torch.maximum((lr_diff / 0.06).clamp(0.0, 1.0), pivot_gate)
+            sym_mult = 1.0 - 0.85 * sym_relax
             r_leg_sym = c.w_leg_sym * sym_mult * sym_sq
             leg_sym_rms = torch.sqrt(0.25 * sym_sq + 1e-12).detach()
 
-            # Terrain-gated rolling discipline: ONLY on flat patches (<2 cm relief) during straight rolling
+            # Terrain-gated rolling discipline: active on flat ground for standstill, straight cruise, AND curved arcs
+            # (disabled only when pivot_gate -> 1 so in-place diagonal stepping is clean!)
             flat_gate = (1.0 - (body_relief - 0.015) / 0.025).clamp(0.0, 1.0)
-            straight_gate = torch.exp(-((vy_cmd / 0.25) ** 2) - (wz_cmd**2))
-            gate = flat_gate * straight_gate
+            roll_gate = 1.0 - pivot_gate
+            gate = flat_gate * roll_gate
 
             clearance = wheel_p_w[..., 2] - wheel_rz - wheel_hg  # (..., 4)
             lift_excess = ((clearance - 0.012).clamp_min(0.0) / 0.05) ** 2
@@ -608,13 +661,31 @@ class MDP:
             tilt_relax = ((torch.sqrt(g_xy_sq + 1e-12) - 0.08) / 0.22).clamp(0.0, 1.0)
             r_rolling_motion = c.w_rolling_leg_motion * gate * (qd_leg**2).mean(-1) * (1.0 - 0.8 * tilt_relax)
             wheel_lift_mean = clearance.clamp_min(0.0).mean(-1).detach()
+
+            # Gentle diagonal pivot-stepping reward (FL+RR vs FR+RL) gated by pivot_gate
+            if phi is not None and (c.w_pivot_step != 0.0 or c.w_pivot_step_sq != 0.0):
+                s_phi = torch.sin(phi)
+                hA = c.pivot_step_height * torch.relu(s_phi)
+                hB = c.pivot_step_height * torch.relu(-s_phi)
+                h_des = torch.stack((hA, hB, hB, hA), dim=-1)  # FL, FR, RL, RR
+                c_clamped = clearance.clamp(min=-0.02, max=0.15)
+                step_err_sq = ((c_clamped - h_des) ** 2).mean(dim=-1)
+                r_pivot_step = pivot_gate * (
+                    c.w_pivot_step * torch.exp(-step_err_sq / (c.sigma_pivot_step**2))
+                    + c.w_pivot_step_sq * step_err_sq
+                )
+            else:
+                r_pivot_step = torch.zeros_like(v_fwd)
         else:
+            r_wheelbase = torch.zeros_like(v_fwd)
+            min_wb = torch.full_like(v_fwd, 0.657)
             r_leg_pos = c.w_leg_pos * (flex_dev**2).sum(-1)
             r_leg_sym = torch.zeros_like(v_fwd)
             leg_sym_rms = torch.zeros_like(v_fwd)
             r_wheel_lift = torch.zeros_like(v_fwd)
             r_rolling_motion = torch.zeros_like(v_fwd)
             wheel_lift_mean = torch.zeros_like(v_fwd)
+            r_pivot_step = torch.zeros_like(v_fwd)
 
         # Soft joint position limits (0.9x official B2-W URDF limits)
         if self.q_soft_lo_t is not None and self.q_soft_hi_t is not None and c.w_dof_limits != 0.0:
@@ -659,6 +730,7 @@ class MDP:
             + r_height + r_height_sq + r_orient + r_orient_sq
             + r_smooth_acc + r_acc_z + r_acc_xy + r_ang_acc_xy + r_jerk
             + r_vz + r_wxy + r_leg_pos + r_leg_sym + r_hip_pos + r_hip_vel
+            + r_wheelbase + r_pivot_step
             + r_wheel_lift + r_rolling_motion + r_dof_limits + r_standstill
             + r_lvel + r_wvel + r_rate + r_act_acc + r_torque + r_wpower + r_term
         ) * self.dt
@@ -677,6 +749,8 @@ class MDP:
             "ang_acc_xy": r_ang_acc_xy * self.dt,
             "jerk": r_jerk * self.dt,
             "hip_pos": r_hip_pos * self.dt,
+            "wheelbase_pen": r_wheelbase * self.dt,
+            "pivot_step": r_pivot_step * self.dt,
             "wheel_lift_pen": r_wheel_lift * self.dt,
             "act_acc_pen": r_act_acc * self.dt,
             "e_vx": e_vx.detach().abs(),
@@ -694,6 +768,7 @@ class MDP:
             "hip_dev_rms": torch.sqrt((hip_dev**2).mean(-1)).detach(),
             "hip_dev_max": hip_dev.abs().amax(dim=-1).detach(),
             "wheel_lift_m": wheel_lift_mean,
+            "min_wheelbase_m": min_wb,
             "terminated": term.detach(),
         }
 

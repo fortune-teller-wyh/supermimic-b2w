@@ -18,6 +18,8 @@ from supermimic_b2w.command import CMD_DIM  # noqa: E402
 from supermimic_b2w.networks import Policy  # noqa: E402
 from supermimic_b2w.spec import (  # noqa: E402
     DEFAULT_BACK_OFFSET,
+    PIVOT_STEP_FREQ,
+    PIVOT_STEP_HEIGHT,
     VEL_LIMIT_CALF,
     VEL_LIMIT_HIP,
     VEL_LIMIT_THIGH,
@@ -167,12 +169,18 @@ def export_checkpoint(ckpt_path: str, out_onnx: str | None = None, opset: int = 
     scan_y_offsets = [float(y) for y in ck.get("scan_y_offsets", SCAN_Y_OFFSETS)]
     scan_clip = float(ck.get("scan_clip", SCAN_CLIP))
 
+    obs_layout = ["q_leg_rel(12)", "qd_leg(12)", "qd_wheel(4)", "w_b(3)", "g_b(3)", "a_prev(16)"]
+    if obs_dim == 52:
+        obs_layout.append("gait_phase(2)")
+
     deploy_meta = {
         "robot": "unitree_b2w",
         "source_ckpt": os.path.abspath(ckpt_path),
         "iteration": int(ck.get("iteration", 0)),
         "obs_dim": obs_dim,
-        "obs_layout": ["q_leg_rel(12)", "qd_leg(12)", "qd_wheel(4)", "w_b(3)", "g_b(3)", "a_prev(16)"],
+        "obs_layout": obs_layout,
+        "pivot_step_freq": float(spec.get("pivot_step_freq", PIVOT_STEP_FREQ)),
+        "pivot_step_height": float(spec.get("pivot_step_height", PIVOT_STEP_HEIGHT)),
         "goal_dim": goal_dim,
         "goal_frames": K,
         "cmd_dim": CMD_DIM,

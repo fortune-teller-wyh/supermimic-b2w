@@ -299,8 +299,9 @@ def main() -> None:
         terrain=terrain,
     )
 
+    pi_obs_dim = int(pi_sd["obs_norm.mean"].shape[0])
     pi = Policy(
-        mdp.obs_dim,
+        pi_obs_dim,
         spec.na,
         CMD_DIM * K,
         hist=Hh,
@@ -433,6 +434,8 @@ def main() -> None:
 
             vx_l, vxc_l, wz_e, h_mnt_e, tilt_l, ab_l, hip_l, hip_m = [], [], [], [], [], [], [], []
             da1_l, da2_l, tau_hip_u, tau_thigh_u, tau_calf_u, tau_whl_u = [], [], [], [], [], []
+            min_wb_m = 10.0
+            wheel_sat_steps = 0
             traj_S, traj_a = [], []
             failed = False
 
@@ -447,7 +450,9 @@ def main() -> None:
                 S = env.state()
                 f = env.f
                 cur_cmd = cmd.cmd_at(f)
-                o = mdp.obs(S, a_prev1)
+                o = mdp.obs(S, a_prev1, gait_phase=env.gait_phase())
+                if o.shape[-1] > pi_obs_dim:
+                    o = o[..., :pi_obs_dim]
                 if cond["bias"]:
                     o = mdp.add_obs_bias(o, q_bias_vec, g_bias_vec, w_bias_vec)
 
@@ -468,6 +473,8 @@ def main() -> None:
                 out = env.step(a_cmd, scan_obs=scan)
                 S1 = mdp.unflatten_state(out["s1"])
                 p1, R1, v1, w1, q1, qd1 = S1
+                f_next = torch.minimum(f + 1, cmd.clip_end[cmd.clip_id[f]])
+                next_cmd = cmd.cmd_at(f_next)
                 fx, fy = R1[0, 0, 0], R1[0, 1, 0]
                 fn = math.sqrt(float(fx * fx + fy * fy) + 1e-8)
                 v_fwd = float((v1[0, 0] * fx + v1[0, 1] * fy) / fn)
@@ -475,16 +482,18 @@ def main() -> None:
                 tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(R1[0, 2, 2])))))
                 h_sm = float(terrain.smooth_height(p1[:, :2])[0]) if terrain is not None else 0.0
                 z_mnt = float((p1[0] + R1[0] @ r_mount_b)[2])
-                z_mnt_ref = h_sm + float(cur_cmd[0, 3]) + mount_z_off
+                z_mnt_ref = h_sm + float(next_cmd[0, 3]) + mount_z_off
 
                 vx_l.append(v_fwd)
-                vxc_l.append(float(cur_cmd[0, 0]))
-                wz_e.append(wz_val - float(cur_cmd[0, 2]))
+                vxc_l.append(float(next_cmd[0, 0]))
+                wz_e.append(wz_val - float(next_cmd[0, 2]))
                 h_mnt_e.append(z_mnt - z_mnt_ref)
                 tilt_l.append(tilt_deg)
                 ab_l.append(out["a_back"][0].cpu().numpy())
                 hip_l.append(math.degrees(float(out["terms"]["hip_dev_rms"][0])))
                 hip_m.append(math.degrees(float(out["terms"]["hip_dev_max"][0])))
+                if "min_wheelbase_m" in out["terms"]:
+                    min_wb_m = min(min_wb_m, float(out["terms"]["min_wheelbase_m"][0]))
                 da1_l.append(float((a_cmd - a_prev1).norm()))
                 if step_i >= 2:
                     da2_l.append(float((a_cmd - 2.0 * a_prev1 + a_prev2).norm()))
@@ -496,7 +505,10 @@ def main() -> None:
                 tau_hip_u.append(float(tau_leg[hip_loc].max()))
                 tau_thigh_u.append(float(tau_leg[thigh_loc].max()))
                 tau_calf_u.append(float(tau_leg[calf_loc].max()))
-                tau_whl_u.append(float(tau_whl.max()))
+                tw_max_step = float(tau_whl.max())
+                tau_whl_u.append(tw_max_step)
+                if tw_max_step >= 0.98:
+                    wheel_sat_steps += 1
 
                 if cond["name"] == "nominal":
                     sim_rew_norm_all.append(float(out["r"][0] / mdp.max_step_reward))
@@ -521,6 +533,7 @@ def main() -> None:
 
             psd = _band_rms(ab_arr[:, 2], CONTROL_DT)
             az_rms = float(np.sqrt(np.mean(ab_arr[:, 2] ** 2)))
+            steady_az_rms = float(np.sqrt(np.mean(ab_arr[25:, 2] ** 2))) if len(ab_arr) > 25 else az_rms
             a_p95 = float(np.percentile(np.linalg.norm(ab_arr, axis=-1), 95))
             per_clip[cname] = {
                 "vx_rmse": float(np.sqrt(np.mean((vx_arr - vxc_arr) ** 2))),
@@ -530,11 +543,14 @@ def main() -> None:
                 "z_mount_smooth_rmse": float(np.sqrt(np.mean(np.square(h_mnt_e)))),
                 "tilt_rms_deg": float(np.sqrt(np.mean(np.square(tilt_l)))),
                 "a_mount_z_rms": az_rms,
+                "steady_a_mount_z_rms": steady_az_rms,
                 "a_back_z_rms": az_rms,
                 "a_mount_p95": a_p95,
                 "a_back_p95": a_p95,
                 "hip_dev_rms_deg": float(np.sqrt(np.mean(np.square(hip_l)))),
                 "hip_dev_max_deg": float(np.max(hip_m)),
+                "min_wheelbase_m": float(min_wb_m),
+                "wheel_sat_frac": float(wheel_sat_steps / max(length, 1)),
                 "da1_rms": float(np.sqrt(np.mean(np.square(da1_l)))),
                 "da2_rms": float(np.sqrt(np.mean(np.square(da2_l)))) if da2_l else 0.0,
                 "tau_util": {
@@ -587,12 +603,13 @@ def main() -> None:
 
         ov_keys = [
             "vx_rmse", "vx_std", "wz_rmse", "z_mount_smooth_rmse",
-            "tilt_rms_deg", "a_mount_z_rms", "a_back_z_rms", "a_mount_p95", "a_back_p95",
-            "hip_dev_rms_deg", "da1_rms", "da2_rms",
+            "tilt_rms_deg", "a_mount_z_rms", "steady_a_mount_z_rms", "a_back_z_rms", "a_mount_p95", "a_back_p95",
+            "hip_dev_rms_deg", "wheel_sat_frac", "da1_rms", "da2_rms",
         ]
         ov = {k: float(np.mean([per_clip[c][k] for c in per_clip])) for k in ov_keys}
         ov["vx_drop_max"] = float(np.max([per_clip[c]["vx_drop_max"] for c in per_clip]))
         ov["hip_dev_max_deg"] = float(np.max([per_clip[c]["hip_dev_max_deg"] for c in per_clip]))
+        ov["min_wheelbase_m"] = float(np.min([per_clip[c]["min_wheelbase_m"] for c in per_clip]))
         ov["survival_rate"] = float(np.mean([1.0 if per_clip[c]["survived"] else 0.0 for c in per_clip]))
         ov["az_psd"] = {
             bk: float(np.mean([per_clip[c]["az_psd"][bk] for c in per_clip]))
