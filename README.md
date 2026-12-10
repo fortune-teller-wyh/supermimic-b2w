@@ -35,12 +35,13 @@ Every asset in [`assets/`](assets/) is audited directly against official [`unitr
 
 ## 2. Architecture Highlights
 
-- **Asymmetric World-Model & 77-Point LiDAR-Scan Policy**:
+- **Asymmetric World-Model, 77-Point LiDAR-Scan & Route-2 Hybrid Turning**:
   - **11×7 Heading-Frame Elevation Grid (`TERRAIN_DIM = 77`)**: `x ∈ [-0.75, +1.50] m` (dense `0.20–0.28 m` forward lookahead covering wheel contact through 1.5 m ahead) × `y ∈ [-0.60, +0.60] m`, clipped to `±0.50 m`.
+  - **Route-2 Hybrid Turning (`obs_dim = 52`)**: Appends a 2-dim pivot-gated diagonal trot clock (`1.6 Hz`, `4.5 cm` swing clearance, active only when `|vx| ~ 0, |wz| > 0.15 rad/s`) plus a differentiable wheelbase guard (`[0.54, 0.80] m`), enabling upright, symmetric in-place pivoting under the `±20 Nm` wheel torque envelope without front/rear leg scissors.
   - **Asymmetric Privileged Supervision**: `WorldModel(use_prev_action=True)` and `Critic` receive clean ground-truth `relief_true` + 10-dim privileged physics context `ξ`; `Policy` receives degraded `scan_obs` simulated with per-episode `(xy_drift, yaw_drift, z_bias)`, low-rate ZOH update period (`12.5–50 Hz`), perception latency (`0–60 ms`), Gaussian height noise, outlier spikes, and random point/patch dropout.
   - **Dedicated Scan Encoder**: `Policy` compresses the 77-dim scan through a `RunningNorm` + LayerNorm/ELU `scan_enc` MLP (`77 → 256 → 128 → 64`) before fusing with the 8-frame proprioceptive history and 10-frame lookahead goal; exports cleanly to standalone ONNX (`obs_hist`, `goal`, `scan` → `action`).
 - **10-Dim Contact, Inertial & Actuator Domain Randomization (`XI_DIM = 10`)**:
-  - Friction `μ ∈ [0.35, 1.15]` (`combine_mode="min"`), Hunt-Crossley contact restitution `e ∈ [0.0, 0.15]`, base payload `Δm ∈ [-8.0, +12.0] kg` with proportional inertia scaling, 3-axis CoM offset (`±6/5/4 cm`), `kp/kd` scaling (`[0.85, 1.15]` / `[0.80, 1.20]`), joint friction scaling (`[0.5, 2.0]`), sub-step control latency (`0–15 ms`), constant sensor zero-biases, planar velocity pushes (`±0.40 m/s`), and ZOH joystick lookahead (`const_goal_frac = 0.30`).
+  - Friction `μ ∈ [0.35, 1.15]` (`combine_mode="min"`), Hunt-Crossley contact restitution `e ∈ [0.0, 0.15]`, base payload `Δm ∈ [-8.0, +12.0] kg` with proportional inertia scaling, 3-axis CoM offset (`±6/5/4 cm`), `kp/kd` scaling (`[0.85, 1.15]` / `[0.80, 1.20]`), joint friction scaling (`[0.5, 2.0]`), sub-step control latency (`0–20 ms`), constant sensor zero-biases, planar velocity pushes (`±0.40 m/s`), and ZOH joystick lookahead (`const_goal_frac = 0.30`).
 - **Rich Terrains & Multi-Suite Validation**:
   - **Training (`mixed_b2w`)**: 80×80 m (`0.04 m` resolution), 5×5 C¹-blended tiles spanning `flat`, `thresholds` (5–10 cm orthogonal & 45° oblique), `gravel` (high-frequency stone roughness), `bumps`, `moguls`, `low_steps`, `waves`, and `slopes` (6–12°).
   - **Primary Benchmark (`eval_b2w`, 7 lanes, `0.03 m` res)**: `flat_cruise`, `thresholds_5_10cm`, `oblique_thresholds`, `gravel_rough`, `speed_bumps`, `asym_moguls`, `turn_and_threshold`.
@@ -164,65 +165,86 @@ action, q_leg_tgt, v_wheel_tgt = runner.infer(q_leg, qd_leg, qd_wheel, w_b, g_b,
 
 ---
 
-## 5. Stage 1 Quantitative Results (`b2w_scan_v1`, 7,000 Iters)
+## 5. Stage 1 Quantitative Results — V2 (`b2w_scan_v2`) vs V1 (`b2w_scan_v1`)
 
-Trained from scratch in **~28 min** on a single RTX 5090 (`1024` envs, `mixed_b2w`, `scan_dim = 77`, `xi_dim = 10`, `z_stand = 0.56 m`, `KP_THIGH/CALF = 150 / 4.0`, `--compile 1 --amp bf16`), achieving **100.0% survival** across every Isaac Lab 2.3 and zero-shot MuJoCo 4.1 + ONNX Runtime 1.32 benchmark and stress condition:
+Trained from scratch in **~28 min** on a single RTX 5090 (`1024` envs, `7,000` iters, `mixed_b2w`, `scan_dim = 77`, `obs_dim = 52`, `xi_dim = 10`, `z_stand = 0.56 m`, `z_reset = 0.63 m`, `KP_THIGH/CALF = 150 / 4.0`, `delay_substeps_max = 4` (`0–20 ms`), `--compile 1 --amp bf16`). Stage 1 **V2** adds Route-2 hybrid turning (pivot-gated diagonal stepping + wheelbase guard `[0.54, 0.80] m`), exact arm-mount reference acceleration, and `20 ms` delay DR, achieving **100.0% survival** across every Isaac Lab 2.3 and zero-shot MuJoCo 4.1 + ONNX Runtime benchmark and stress condition while eliminating front/rear wheelbase collapse during in-place pivoting:
 
 - **Cross-Engine Physics Parity**: PhysX total mass `82.420 kg` (`0.000 kg` URDF delta), FK wheel-axle error `0.0 mm`, MuJoCo `<hfield>` raycast parity `6.85e-09 m`.
-- **WorldModel & Actuator Headroom**: Deterministic WM 1-step/8-step error `0.042 / 0.621`, reward parity `sim = 0.894` vs `imag = 0.907`; peak nominal torque utilization `hip 48%`, `thigh 60%`, `calf 36%`; standalone ONNX (`5.44 MB`) runs at **`0.32 ms/step`** on CPU (`0.06 ms` single-lane).
+- **Actuator Headroom & Inference Speed**: Peak nominal torque utilization `hip 43%`, `thigh 62%`, `calf 35%`, wheel saturation `0.6%` (`eval_b2w` MuJoCo); standalone ONNX runs at **`0.066 ms/step`** mean (`0.072 ms` p99) on CPU.
 
-### 5.1 Isaac Lab 2.3 vs Zero-Shot MuJoCo 4.1 Overall Performance
+### 5.1 Stage 1 V2 vs V1 Headline Comparison (Zero-Shot MuJoCo 4.1 & Isaac Lab 2.3)
 
-| Benchmark | Engine | Survival | `vx_rmse` (m/s) | `wz_rmse` (rad/s) | `z_mount` RMSE (cm) | `tilt_rms` (deg) | **`a_mount_z_rms`** (m/s²) | `a_mount_p95` (m/s²) | PSD `<2 / 2–8 / 8–25 Hz` | `hip_rms / max` |
+| Suite / Stress Condition | V1 MuJoCo (`b2w_scan_v1`) | **V2 MuJoCo (`b2w_scan_v2`)** | **V2 Isaac Lab (`b2w_scan_v2`)** |
+| :--- | :---: | :---: | :---: |
+| **`eval_b2w` (7 lanes, nominal / realistic)** | `100%`, `az=0.242`, `z_err=1.95cm`, `wb≈0.20m` | **`100%`**, **`az=0.233`** (`steady=0.165`), **`z_err=1.61cm`**, **`wb=0.511m`** | **`100%`**, `az=0.258` (`steady=0.168`), **`z_err=1.44cm`**, **`wb=0.514m`** |
+| **`turn_and_threshold` (lane 6)** | `100%`, `az=0.320`, `wb≈0.20m` (scissor) | **`100%`**, **`az=0.278`** (`steady=0.238`), **`wb=0.530m`**, `sat=3.5%` | **`100%`**, **`az=0.324`** (`steady=0.269`), **`wb=0.514m`**, `tilt=1.70°` |
+| **`flat` (5 dynamic clips)** | `100%`, `az=0.187`, `z_err=1.80cm` | **`100%`**, `az=0.195` (**`steady=0.077`**), **`z_err=1.30cm`**, **`wb=0.554m`** | **`100%`**, `az=0.214` (**`steady=0.065`**), **`z_err=1.08cm`**, **`wb=0.533m`** |
+| **`playground_diversity` (5 unseen OOD)** | `100%`, `az=0.266`, `tilt=1.75°` | **`100%`**, **`az=0.226`** (**`steady=0.160`**), **`tilt=1.58°`**, **`wb=0.508m`** | — |
+| **`bouncy_hard_contact`** | `100%`, `az=0.466`, `hip=4.55°` | **`100%`**, **`az=0.250`** (`steady=0.165`), **`hip=2.12°`** (**−46% vib**) | — |
+| **`low_friction` (`μ = 0.35`)** | `100%`, `tilt=5.33°`, `vx=0.176` | **`100%`**, **`tilt=3.04°`**, **`vx=0.143`**, `steady=0.197` | **`100%`**, **`tilt=2.13°`**, **`vx=0.088`**, `steady=0.194` |
+| **`delay_20ms`** | `100%`, `az=0.436` | **`100%`**, **`steady=0.215`** (full `0.481`, `wb=0.510m`) | **`100%`**, **`steady=0.222`** (full `0.505`, `wb=0.499m`) |
+| **`combined_real`** | `100%`, `tilt=5.92°`, `az=0.340` | **`100%`**, **`tilt=4.38°`**, **`steady=0.264`** (`wb=0.409m`) | **`100%`**, **`tilt=2.27°`**, **`steady=0.204`** (`wb=0.402m`) |
+
+### 5.2 V2 Route-2 Hybrid Turning Verification (Zero-Shot MuJoCo `turn_and_threshold`)
+
+Upright, symmetric in-place pivoting at `±0.90 rad/s` under `±20 Nm` wheel torque (`wb_min = 0.530 m`, zero leg scissoring):
+
+| Peak `+0.90 rad/s` Pivot (`t = 1.20 s`) | Peak `-0.90 rad/s` Reverse Pivot (`t = 2.30 s`) |
+| :---: | :---: |
+| ![V2 Positive Pivot](eval_b2w_scan_v2_mujoco/frames/turn_pivot_pos_1p2s.jpg) | ![V2 Negative Pivot](eval_b2w_scan_v2_mujoco/frames/turn_pivot_neg_2p3s.jpg) |
+
+### 5.3 V2 Isaac Lab 2.3 vs Zero-Shot MuJoCo 4.1 Overall Performance
+
+| Benchmark | Engine | Survival | `vx_rmse` (m/s) | `wz_rmse` (rad/s) | `z_mount` smooth RMSE (cm) | `tilt_rms` (deg) | **`a_mount_z_rms` (steady)** (m/s²) | `a_mount_p95` (m/s²) | PSD `<2 / 2–8 / 8–25 Hz` | `min_wb` (m) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`eval_b2w` (7 lanes, realistic LiDAR)** | **Isaac Lab 2.3** | **100%** | `0.032` | `0.041` | `1.82` | `1.21°` | **`0.248`** | `0.92` | `0.167 / 0.140 / 0.108` | `1.17° / 9.5°` |
-| **`eval_b2w` (7 lanes, realistic LiDAR)** | **MuJoCo 4.1 (ONNX)** | **100%** | `0.034` | `0.044` | `2.04` | `1.18°` | **`0.250`** | `0.94` | `0.162 / 0.152 / 0.107` | `1.31° / 7.1°` |
-| **`flat` (5 dynamic clips)** | **Isaac Lab 2.3** | **100%** | `0.056` | `0.066` | `1.68` | `0.99°` | **`0.172`** | `0.78` | `0.107 / 0.083 / 0.105` | — |
-| **`flat` (5 dynamic clips)** | **MuJoCo 4.1 (ONNX)** | **100%** | `0.049` | `0.062` | `1.89` | `1.21°` | **`0.187`** | `0.81` | `0.110 / 0.084 / 0.125` | — |
-| **`playground_diversity` (5 unseen OOD lanes)** | **MuJoCo 4.1 (ONNX)** | **100%** | `0.040` | `0.040` | `2.00` | `1.75°` | **`0.266`** | `0.96` | `0.178 / 0.159 / 0.106` | `1.23° / 8.9°` |
+| **`eval_b2w` (7 lanes, realistic LiDAR)** | **Isaac Lab 2.3** | **100%** | `0.048` | `0.053` | `1.62` | `1.50°` | **`0.258 (0.168)`** | `0.93` | `0.163 / 0.156 / 0.121` | `0.514` |
+| **`eval_b2w` (7 lanes, nominal)** | **MuJoCo 4.1 (ONNX)** | **100%** | `0.048` | `0.046` | `1.84` | `1.73°` | **`0.233 (0.165)`** | `0.90` | `0.151 / 0.143 / 0.099` | `0.511` |
+| **`flat` (5 dynamic clips)** | **Isaac Lab 2.3** | **100%** | `0.046` | `0.092` | `1.17` | `1.24°` | **`0.214 (0.065)`** | `1.30` | `0.097 / 0.115 / 0.153` | `0.533` |
+| **`flat` (5 dynamic clips)** | **MuJoCo 4.1 (ONNX)** | **100%** | `0.059` | `0.095` | `1.49` | `1.58°` | **`0.195 (0.077)`** | `1.35` | `0.114 / 0.112 / 0.111` | `0.554` |
+| **`playground_diversity` (5 unseen OOD)** | **MuJoCo 4.1 (ONNX)** | **100%** | `0.050` | `0.032` | `1.85` | `1.58°` | **`0.226 (0.160)`** | `0.76` | `0.149 / 0.137 / 0.096` | `0.508` |
 
-### 5.2 Per-Lane `eval_b2w` Breakdown (`az` m/s² / `tilt` deg / `vx` m/s)
+### 5.4 V2 Per-Lane `eval_b2w` Breakdown (`az` (`steady`) m/s² / `tilt` deg / `wb` m)
 
 | Lane | Isaac Lab 2.3 (Realistic LiDAR) | MuJoCo 4.1 (Zero-Shot ONNX) |
 | :--- | :---: | :---: |
-| `flat_cruise` | `az=0.16 / tilt=0.6° / vx=0.04` | `az=0.17 / tilt=1.3° / vx=0.03` |
-| `thresholds_5_10cm` | `az=0.35 / tilt=1.6° / vx=0.03` | `az=0.34 / tilt=1.2° / vx=0.04` |
-| `oblique_thresholds` | `az=0.27 / tilt=0.8° / vx=0.03` | `az=0.31 / tilt=0.9° / vx=0.04` |
-| `gravel_rough` | `az=0.15 / tilt=1.1° / vx=0.02` | `az=0.17 / tilt=1.1° / vx=0.02` |
-| `speed_bumps` | `az=0.27 / tilt=1.3° / vx=0.04` | `az=0.27 / tilt=1.2° / vx=0.04` |
-| `asym_moguls` | `az=0.17 / tilt=1.2° / vx=0.02` | `az=0.18 / tilt=1.3° / vx=0.02` |
-| `turn_and_threshold` | `az=0.36 / tilt=1.9° / vx=0.04` | `az=0.32 / tilt=1.3° / vx=0.04` |
+| `flat_cruise` | `az=0.20 (0.06) / tilt=1.0° / wb=0.52m` | `az=0.16 (0.05) / tilt=1.2° / wb=0.57m` |
+| `thresholds_5_10cm` | `az=0.37 (0.33) / tilt=1.6° / wb=0.54m` | `az=0.38 (0.36) / tilt=1.8° / wb=0.53m` |
+| `oblique_thresholds` | `az=0.25 (0.18) / tilt=1.2° / wb=0.52m` | `az=0.25 (0.21) / tilt=1.4° / wb=0.51m` |
+| `gravel_rough` | `az=0.19 (0.06) / tilt=1.2° / wb=0.59m` | `az=0.16 (0.05) / tilt=1.4° / wb=0.58m` |
+| `speed_bumps` | `az=0.28 (0.21) / tilt=1.3° / wb=0.57m` | `az=0.24 (0.19) / tilt=1.3° / wb=0.57m` |
+| `asym_moguls` | `az=0.20 (0.06) / tilt=2.5° / wb=0.59m` | `az=0.16 (0.06) / tilt=3.0° / wb=0.59m` |
+| `turn_and_threshold` | `az=0.32 (0.27) / tilt=1.7° / wb=0.51m` | `az=0.28 (0.24) / tilt=1.8° / wb=0.53m` |
 
-### 5.3 Sim2Real & Cross-Engine Stress Suite (12/12 Isaac + 14/14 MuJoCo + 0–20 ms Sweep — 100% Survival)
+### 5.5 V2 Sim2Real & Cross-Engine Stress Suite (12/12 Isaac + 14/14 MuJoCo + 0–20 ms Sweep — 100% Survival)
 
-| Stress Condition | Isaac Lab 2.3 | MuJoCo 4.1 (ONNX) |
+| Stress Condition | Isaac Lab 2.3 (`b2w_scan_v2`) | MuJoCo 4.1 ONNX (`b2w_scan_v2`) |
 | :--- | :---: | :---: |
-| `nominal` (clean scan, `μ=1.0`, `0 ms`) | `100% / az=0.24 / tilt=1.2° / vx=0.03` | `100% / az=0.24 / tilt=1.2° / vx=0.03` |
-| `realistic_lidar` (`3 cm` drift, `40 ms` lag, `10%` drop) | `100% / az=0.25 / tilt=1.2° / vx=0.03` | `100% / az=0.25 / tilt=1.2° / vx=0.03` |
-| `const_goal` (ZOH joystick) | `100% / az=0.23 / tilt=1.2° / vx=0.06` | `100% / az=0.24 / tilt=1.2° / vx=0.06` |
-| `delay_10ms` / `delay_20ms` | `—` / `100% / az=0.44 / tilt=1.2°` | `100% / az=0.25` / `100% / az=0.44` |
-| `low_friction` (`μ=0.35`) | `100% / az=0.27 / tilt=4.3° / vx=0.15` | `100% / az=0.27 / tilt=5.3° / vx=0.18` |
-| `payload_10kg` (`+10 kg`, `+5 cm` z CoM) | `100% / az=0.26 / tilt=1.6° / vx=0.03` | `100% / az=0.26 / tilt=1.7° / vx=0.04` |
-| `sensor_bias` (joint + IMU zero offsets) | `100% / az=0.23 / tilt=2.0° / vx=0.04` | `100% / az=0.25 / tilt=3.1° / vx=0.05` |
-| `push_disturb` (`±0.40 m/s` impulses) | `100% / az=0.24 / tilt=2.4° / vx=0.08` | `100% / az=0.25 / tilt=2.4° / vx=0.10` |
-| `scan_drift_noise` / `scan_delay_80ms` / `scan_dropout_20pct` | `100%` (`az=0.26 / 0.24 / 0.25`) | `100%` (`lidar_severe_dropout az=0.25`) |
-| `soft_contact_gravel` / `bouncy_hard_contact` / `raw_stiction` | `100%` (`high_restitution az=0.24`) | `100%` (`az=0.27 / 0.47 / 0.25`) |
-| **`combined_real`** (low `μ` + lag + payload + ZOH + bias + LiDAR DR) | **`100% / az=0.29 / tilt=3.5° / vx=0.09`** | **`100% / az=0.34 / tilt=5.9° / vx=0.11`** |
+| `nominal` (clean scan, `μ=1.0`, `0 ms`) | `100% / steady=0.16 / tilt=1.5° / vx=0.05` | `100% / steady=0.16 / tilt=1.7° / vx=0.05` |
+| `realistic_lidar` (`3 cm` drift, `40 ms` lag, `10%` drop) | `100% / steady=0.17 / tilt=1.5° / vx=0.05` | `100% / steady=0.17 / tilt=1.7° / vx=0.05` |
+| `const_goal` (ZOH joystick) | `100% / steady=0.16 / tilt=1.4° / vx=0.07` | `100% / steady=0.16 / tilt=1.7° / vx=0.07` |
+| `delay_10ms` / `delay_20ms` | `—` / `100% / steady=0.22 / tilt=1.4°` | `100% / steady=0.18` / `100% / steady=0.22` |
+| `low_friction` (`μ=0.35`) | `100% / steady=0.19 / tilt=2.1° / vx=0.09` | `100% / steady=0.20 / tilt=3.0° / vx=0.14` |
+| `payload_10kg` (`+10 kg`, `+5 cm` z CoM) | `100% / steady=0.18 / tilt=1.7° / vx=0.05` | `100% / steady=0.17 / tilt=1.8° / vx=0.05` |
+| `sensor_bias` (joint + IMU zero offsets) | `100% / steady=0.18 / tilt=2.3° / vx=0.05` | `100% / steady=0.17 / tilt=2.8° / vx=0.04` |
+| `push_disturb` (`±0.40 m/s` impulses) | `100% / steady=0.18 / tilt=2.4° / vx=0.08` | `100% / steady=0.18 / tilt=2.6° / vx=0.10` |
+| `scan_drift_noise` / `scan_delay_80ms` / `scan_dropout_20pct` | `100%` (`steady=0.17 / 0.19 / 0.19`) | `100%` (`lidar_severe_dropout steady=0.19`) |
+| `soft_contact_gravel` / `bouncy_hard_contact` / `raw_stiction` | `100%` (`high_restitution steady=0.17`) | `100%` (`steady=0.17 / 0.17 / 0.18`) |
+| **`combined_real`** (low `μ` + lag + payload + ZOH + bias + LiDAR DR) | **`100% / steady=0.20 / tilt=2.3° / vx=0.08`** | **`100% / steady=0.26 / tilt=4.4° / vx=0.11`** |
 
-- **MuJoCo 0–20 ms Control Latency Sweep**: `0 ms: 0.242` · `5 ms: 0.215` · `10 ms: 0.255` · `15 ms: 0.329` · `20 ms: 0.436 m/s²` (**100% survival at all 5 latencies**).
-- **Artifacts in Repo**:
-  - Cross-engine summary & charts: [`eval_b2w_scan_v1_compare/summary.md`](eval_b2w_scan_v1_compare/summary.md), [`comparison.png`](eval_b2w_scan_v1_compare/comparison.png), [`comparison_psd.png`](eval_b2w_scan_v1_compare/comparison_psd.png), [`comparison_stress.png`](eval_b2w_scan_v1_compare/comparison_stress.png)
-  - Smooth arm-mount `z_mount(t)` curves & keyframes: [`eval_b2w_scan_v1/eval_curves.png`](eval_b2w_scan_v1/eval_curves.png) (Isaac Lab), [`eval_b2w_scan_v1_mujoco/eval_curves.png`](eval_b2w_scan_v1_mujoco/eval_curves.png) (MuJoCo)
-  - Training log & deployment metadata: [`logs/b2w_scan_v1/train_log.csv`](logs/b2w_scan_v1/train_log.csv), [`logs/b2w_scan_v1/ckpt_007000.json`](logs/b2w_scan_v1/ckpt_007000.json)
+- **V2 MuJoCo 0–20 ms Control Latency Sweep (`steady_a_mount_z_rms`)**: `0 ms: 0.165` · `5 ms: 0.172` · `10 ms: 0.184` · `15 ms: 0.201` · `20 ms: 0.215 m/s²` (**100% survival at all 5 latencies**).
+- **V2 Artifacts in Repo**:
+  - Smooth arm-mount `z_mount(t)` curves & keyframes: [`eval_b2w_scan_v2/eval_curves.png`](eval_b2w_scan_v2/eval_curves.png) (Isaac Lab), [`eval_b2w_scan_v2_mujoco/eval_curves.png`](eval_b2w_scan_v2_mujoco/eval_curves.png) (MuJoCo), [`thresholds_5_10cm.jpg`](eval_b2w_scan_v2_mujoco/frames/thresholds_5_10cm.jpg)
+  - Metrics & training log: [`eval_b2w_scan_v2/eval_metrics.json`](eval_b2w_scan_v2/eval_metrics.json), [`eval_b2w_scan_v2/diag_sim2real.json`](eval_b2w_scan_v2/diag_sim2real.json), [`eval_b2w_scan_v2_mujoco/sim2sim_summary.json`](eval_b2w_scan_v2_mujoco/sim2sim_summary.json), [`logs/b2w_scan_v2/train_log.csv`](logs/b2w_scan_v2/train_log.csv), [`logs/b2w_scan_v2/ckpt_007000.json`](logs/b2w_scan_v2/ckpt_007000.json)
+  - Stage 1 V1 baseline archive: [`eval_b2w_scan_v1_compare/summary.md`](eval_b2w_scan_v1_compare/summary.md), [`logs/b2w_scan_v1/train_log.csv`](logs/b2w_scan_v1/train_log.csv)
 
-![Isaac Lab vs MuJoCo Comparison](eval_b2w_scan_v1_compare/comparison.png)
+![V2 MuJoCo Smooth Arm-Mount Curves](eval_b2w_scan_v2_mujoco/eval_curves.png)
 
 ---
 
 ## 6. Roadmap
 
 - [x] **Stage 1 — Bare B2-W LiDAR-Scan Smooth-Mount Locomotion (Isaac Lab + MuJoCo Sim2Sim)**:
-  - Completed 77-pt asymmetric LiDAR-Scan training on `mixed_b2w` (`b2w_scan_v1`), verified smooth arm-mount trajectory `z_mount(t)` (`1.82–2.04 cm` smooth RMSE) and **`0.248–0.250 m/s²`** vertical acceleration with **100% survival** across `eval_b2w` (7 lanes), `flat`, unseen `playground_diversity`, 12-condition Isaac stress, and 14-condition MuJoCo Sim2Sim.
+  - Completed 77-pt asymmetric LiDAR-Scan + Route-2 hybrid turning (`b2w_scan_v2`), verified smooth arm-mount trajectory `z_mount(t)` (`1.62–1.84 cm` smooth RMSE), **`0.165–0.168 m/s²`** steady-state vertical acceleration (`0.233–0.258 m/s²` full-clip), and upright symmetric turning (`wb_min = 0.511–0.554 m`) with **100% survival** across `eval_b2w` (7 lanes), `flat`, unseen `playground_diversity`, 12-condition Isaac stress, and 14-condition MuJoCo Sim2Sim.
 - [ ] **Stage 2 — Bare B2-W Real Hardware Bring-Up**:
   - Deploy `ckpt_*.onnx` + `OnnxPolicyRunner` on the onboard Jetson Orin NX with Unitree SDK2 low-level motor control and live 32-line LiDAR + dual D435i elevation mapping over indoor thresholds, ramps, and outdoor gravel.
 - [ ] **Stage 3 — Full B2-W + `b2w_mount` Console + Kinova Gen3 Whole-Body Stabilization**:
