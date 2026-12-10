@@ -1,0 +1,35 @@
+# Python & caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Compiled binaries (build locally via tools/isaac-vkclamp/install_clamp_layer.sh)
+*.so
+*.o
+tools/isaac-vkclamp/conf/
+
+# Checkpoints, ONNX weights, and rendered videos (distribute via Releases / external storage)
+*.pt
+*.pth
+*.onnx
+*.mp4
+*.avi
+
+# Training runs & evaluation outputs
+logs/*
+
+# Heavy official Unitree B2-W visual meshes (fetch via `python assets/fetch_official_meshes.py`)
+assets/b2w_urdf/meshes/
+assets/b2w_mjcf/assets/
+*.dae
+*.STL
+*.stl
+*.obj
+
+# Misc OS / editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
