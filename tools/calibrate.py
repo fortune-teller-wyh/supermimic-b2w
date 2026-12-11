@@ -188,25 +188,32 @@ def main() -> None:
         f"Effective wheel radius {r_wheel_est:.4f} m diverges from URDF {WHEEL_RADIUS:.4f} m"
     )
 
-    # 5. Clean 11x7 LiDAR scan grid alignment & rotation verification on eval_b2w
+    # 5. Clean 13x7 LiDAR scan grid alignment & rotation verification on eval_b2w
     terrain = build_terrain("eval_b2w", device=dev, scale=1.0)
     assert terrain is not None and terrain.terrain_dim == TERRAIN_DIM
     lane_map = {name: xy for name, xy in terrain.eval_lanes}
-    p_flat = torch.tensor([[lane_map["flat_cruise"][0] + 1.0, lane_map["flat_cruise"][1], Z_STAND_DEFAULT]], device=dev)
+    p_flat = torch.tensor([[lane_map["flat_fwd_bwd"][0] + 1.0, lane_map["flat_fwd_bwd"][1], Z_STAND_DEFAULT]], device=dev)
     R_id = torch.eye(3, device=dev).unsqueeze(0)
     rel_flat = terrain.relief(p_flat, R_id)
     assert rel_flat.shape == (1, TERRAIN_DIM)
-    assert float(rel_flat.abs().max()) < 1e-4, f"Non-zero relief on flat_cruise: {float(rel_flat.abs().max())}"
+    assert float(rel_flat.abs().max()) < 1e-4, f"Non-zero relief on flat_fwd_bwd: {float(rel_flat.abs().max())}"
 
-    # Stand 1.0 m before the first 5 cm threshold at x=2.0 m on thresholds_5_10cm lane
-    th_y = lane_map["thresholds_5_10cm"][1]
-    p_th = torch.tensor([[1.0, th_y, Z_STAND_DEFAULT]], device=dev)
+    # Stand at x=1.16 m before the first 5 cm threshold at x=2.2 m on low_threshold lane
+    th_y = lane_map["low_threshold"][1]
+    p_th = torch.tensor([[1.16, th_y, Z_STAND_DEFAULT]], device=dev)
     rel_th = terrain.relief(p_th, R_id).view(len(SCAN_X_OFFSETS), len(SCAN_Y_OFFSETS))
-    # x_off = +0.96 m -> world x = 1.96 m (on top of the 5 cm threshold @ x=2.0 m, top width 0.25 m)
-    ix_fwd = SCAN_X_OFFSETS.index(0.96)
+    # x_off = +1.04 m -> world x = 2.20 m (on top of the 5 cm threshold @ x=2.2 m, top width 0.22 m)
+    ix_fwd = SCAN_X_OFFSETS.index(1.04)
     iy_mid = SCAN_Y_OFFSETS.index(0.00)
     h_ahead = float(rel_th[ix_fwd, iy_mid])
-    assert 0.035 <= h_ahead <= 0.065, f"Expected ~0.05 m threshold at x_off=+0.96 m, got {h_ahead:.4f} m"
+    assert 0.035 <= h_ahead <= 0.065, f"Expected ~0.05 m threshold at x_off=+1.04 m, got {h_ahead:.4f} m"
+
+    # Verify 14 cm high_threshold detection at x_off=+1.04 m (world x=2.20 m on high_threshold lane)
+    hi_y = lane_map["high_threshold"][1]
+    p_hi = torch.tensor([[1.16, hi_y, Z_STAND_DEFAULT]], device=dev)
+    rel_hi = terrain.relief(p_hi, R_id).view(len(SCAN_X_OFFSETS), len(SCAN_Y_OFFSETS))
+    h_hi_ahead = float(rel_hi[ix_fwd, iy_mid])
+    assert 0.125 <= h_hi_ahead <= 0.155, f"Expected ~0.14 m high threshold at x_off=+1.04 m, got {h_hi_ahead:.4f} m"
 
     # Verify yaw rotation transforms scan grid exactly into heading frame
     R_yaw90 = so3_exp(torch.tensor([[0.0, 0.0, 0.5 * math.pi]], device=dev))
@@ -225,8 +232,8 @@ def main() -> None:
     )
     assert torch.isfinite(rel_noisy).all() and float(rel_noisy.abs().max()) <= SCAN_CLIP + 1e-6
     print(
-        f"[scan] 11x7={TERRAIN_DIM} grid aligned | flat_err={float(rel_flat.abs().max()):.1e} m | "
-        f"threshold@+0.96m={h_ahead*100:.2f} cm | yaw90_err={rot_err:.1e} m | noisy_clip<=+/-{SCAN_CLIP:.2f} m",
+        f"[scan] {len(SCAN_X_OFFSETS)}x{len(SCAN_Y_OFFSETS)}={TERRAIN_DIM} grid aligned | flat_err={float(rel_flat.abs().max()):.1e} m | "
+        f"low@+1.04m={h_ahead*100:.2f} cm | high@+1.04m={h_hi_ahead*100:.2f} cm | yaw90_err={rot_err:.1e} m | noisy_clip<=+/-{SCAN_CLIP:.2f} m",
         flush=True,
     )
     print("B2-W CALIBRATION, HIP SAG, TRACTION & SCAN CHECK PASSED.", flush=True)
