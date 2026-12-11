@@ -1114,7 +1114,7 @@ class B2WSim:
             tcls = self.terrain.tile_class_at(xy)
             pivot_bins = getattr(m, "pivot_bins", None)
             if pivot_bins is not None and pivot_bins.numel() > 0:
-                use_piv = (tcls == 1) & (torch.rand(n, device=dev) < 0.45)
+                use_piv = (tcls == 1) & (torch.rand(n, device=dev) < 0.55)
                 if use_piv.any():
                     r_idx = torch.randint(0, int(pivot_bins.numel()), (n,), device=dev)
                     bins = torch.where(use_piv, pivot_bins[r_idx], bins)

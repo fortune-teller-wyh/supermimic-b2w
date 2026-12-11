@@ -113,8 +113,8 @@ class RewardCfg:
     w_wheelbase: float = -120.0       # wheelbase guard (relaxed 85% ONLY during >9 cm high-threshold step-over)
     wb_min: float = 0.54              # minimum longitudinal wheelbase [m] (nominal = 0.657 m)
     wb_max: float = 0.72              # tightened max wheelbase [m] (prevents backward leg pushing during turns)
-    w_pivot_step: float = 3.5         # normalized exp tracking reward for diagonal wheel clearance during pivot
-    w_pivot_step_sq: float = -3.5     # normalized quadratic clearance tracking penalty during pivot
+    w_pivot_step: float = 4.5         # normalized exp tracking reward for body+world diagonal lift during pivot
+    w_pivot_step_sq: float = -4.5     # normalized quadratic clearance tracking penalty during pivot
     pivot_step_height: float = PIVOT_STEP_HEIGHT  # 0.055 m real lift height during 360-deg pivot
     w_step_over: float = 2.5          # feedforward lift guidance approaching >8.5 cm high thresholds
 
@@ -594,8 +594,8 @@ class MDP:
         # --- Tracking rewards ---
         r_track_lin = c.w_track_lin * torch.exp(-(e_vx**2 + 0.5 * e_vy**2) / c.sigma_lin)
         r_track_lin_sq = c.w_track_lin_sq * (e_vx**2 + e_vy**2)
-        r_track_ang = c.w_track_ang * torch.exp(-(e_wz**2) / c.sigma_ang)
-        r_track_ang_sq = c.w_track_ang_sq * (e_wz**2)
+        r_track_ang = c.w_track_ang * (1.0 + 0.8 * pivot_gate) * torch.exp(-(e_wz**2) / c.sigma_ang)
+        r_track_ang_sq = c.w_track_ang_sq * (1.0 + 0.8 * pivot_gate) * (e_wz**2)
         r_height = c.w_height * torch.exp(-(e_h**2) / c.sigma_height)
         r_height_sq = c.w_height_sq * (e_h**2)
         r_orient = c.w_orient * torch.exp(-g_xy_sq / c.sigma_orient)
@@ -611,8 +611,8 @@ class MDP:
         alpha_xy_sq = alpha_x**2 + alpha_y**2
 
         acc_metric = a_err_x**2 + a_err_y**2 + 4.0 * a_z**2
-        # Relax arm-mount accel penalties by 60% during in-place pivot so 82 kg robot can shift weight & step cleanly
-        pivot_acc_mult = 1.0 - 0.60 * pivot_gate
+        # Relax arm-mount accel penalties by 65% during in-place pivot so 82 kg robot can shift weight & step cleanly
+        pivot_acc_mult = 1.0 - 0.65 * pivot_gate
         r_smooth_acc = c.w_smooth_acc_exp * pivot_acc_mult * torch.exp(-acc_metric / c.sigma_smooth_acc)
         r_acc_z = c.w_back_acc_z * pivot_acc_mult * (a_z**2)
         r_acc_xy = c.w_back_acc_xy * (a_err_x**2 + a_err_y**2)
@@ -639,8 +639,8 @@ class MDP:
         flex_dev = leg_dev[..., self.flex_loc_t]
         qd_hip = qd_leg[..., self.hip_loc_t]
 
-        # Relax hip penalty by 55% during in-place pivot for natural lateral weight shift
-        r_hip_pos = c.w_hip_pos * (1.0 - 0.55 * pivot_gate) * (hip_dev**2).sum(-1)
+        # Relax hip penalty by 60% during in-place pivot for natural lateral weight shift
+        r_hip_pos = c.w_hip_pos * (1.0 - 0.60 * pivot_gate) * (hip_dev**2).sum(-1)
         r_hip_vel = c.w_hip_vel * (qd_hip**2).sum(-1)
 
         if self._has_fk and (
@@ -716,17 +716,24 @@ class MDP:
             wheel_lift_mean = clearance.clamp_min(0.0).mean(-1).detach()
             wheel_lift_max = clearance.clamp_min(0.0).amax(dim=-1).detach()
 
-            # Normalized dual-phase diagonal pivot-stepping reward (FL+RR vs FR+RL) gated by pivot_gate
+            # Normalized dual-phase diagonal pivot-stepping reward (FL+RR vs FR+RL) gated by pivot_gate:
+            # Combines body-frame wheel-center retraction target (7.0 cm swing -> eliminates ground-contact dead-zone!)
+            # with world-frame wheel clearance tracking (5.5 cm swing).
             if phi is not None and (c.w_pivot_step != 0.0 or c.w_pivot_step_sq != 0.0):
                 s_phi = torch.sin(phi)
                 H = max(float(c.pivot_step_height), 1e-3)
-                hA = H * torch.relu(s_phi)
-                hB = H * torch.relu(-s_phi)
-                h_des = torch.stack((hA, hB, hB, hA), dim=-1)  # FL, FR, RL, RR
-                err_norm = (clearance.clamp(min=-0.02, max=0.18) - h_des) / H
-                err_ms = (err_norm**2).mean(dim=-1)
+                hA_w = H * torch.relu(s_phi)
+                hB_w = H * torch.relu(-s_phi)
+                h_des_w = torch.stack((hA_w, hB_w, hB_w, hA_w), dim=-1)  # FL, FR, RL, RR
+                z_nom_b = -(h_cmd - WHEEL_RADIUS)
+                hA_b = 0.070 * torch.relu(s_phi)
+                hB_b = 0.070 * torch.relu(-s_phi)
+                z_des_b = z_nom_b.unsqueeze(-1) + torch.stack((hA_b, hB_b, hB_b, hA_b), dim=-1)
+                err_b = (p_b[..., 2] - z_des_b) / H
+                err_w = (clearance.clamp(min=-0.02, max=0.18) - h_des_w) / H
+                step_err2 = 0.65 * (err_b**2).mean(dim=-1) + 0.35 * (err_w**2).mean(dim=-1)
                 r_pivot_step = pivot_gate * (
-                    c.w_pivot_step * torch.exp(-2.0 * err_ms) + c.w_pivot_step_sq * err_ms
+                    c.w_pivot_step * torch.exp(-2.0 * step_err2) + c.w_pivot_step_sq * step_err2
                 )
             else:
                 r_pivot_step = torch.zeros_like(v_fwd)

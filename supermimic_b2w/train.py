@@ -152,8 +152,8 @@ parser.add_argument("--w_hip_vel", type=float, default=-0.08)
 parser.add_argument("--w_wheelbase", type=float, default=-120.0)
 parser.add_argument("--wb_min", type=float, default=0.54)
 parser.add_argument("--wb_max", type=float, default=0.72)
-parser.add_argument("--w_pivot_step", type=float, default=3.5)
-parser.add_argument("--w_pivot_step_sq", type=float, default=-3.5)
+parser.add_argument("--w_pivot_step", type=float, default=4.5)
+parser.add_argument("--w_pivot_step_sq", type=float, default=-4.5)
 parser.add_argument("--w_step_over", type=float, default=2.5)
 parser.add_argument("--w_action_rate", type=float, default=-0.045)
 parser.add_argument("--w_action_acc", type=float, default=-0.018)
@@ -802,8 +802,8 @@ def main() -> None:
                     lA = torch.relu(s_phi)
                     lB = torch.relu(-s_phi)
                     lift_4 = torch.stack((lA, lB, lB, lA), dim=-1) * piv_m.float().unsqueeze(-1)
-                    noise[:, mdp._fk_thigh] += 0.35 * lift_4
-                    noise[:, mdp._fk_calf] -= 0.65 * lift_4
+                    noise[:, mdp._fk_thigh] += 0.55 * lift_4
+                    noise[:, mdp._fk_calf] -= 1.05 * lift_4
                 if terrain is not None:
                     _, ho_gate = mdp.compute_high_obs_gate(S[0], S[1], S[4], c_now[:, 0])
                     ho_m = (ho_gate > 0.5) & exp_m.unsqueeze(-1)
