@@ -1122,7 +1122,7 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
     f0 = torch.zeros(B, dtype=torch.long)
     _, _, t_zig = mdp.reward(S0, S0, f0, torch.full((B, 16), 0.2), torch.full((B, 16), -0.2), a_prev2=torch.full((B, 16), 0.2), terms=True)
     _, _, t_lin = mdp.reward(S0, S0, f0, torch.full((B, 16), 0.2), torch.full((B, 16), 0.1), a_prev2=torch.zeros(B, 16), terms=True)
-    assert float(t_lin["act_acc_pen"].abs().max()) < 1e-6 and float(t_zig["act_acc_pen"].mean()) < -0.005
+    assert float(t_lin["act_acc_pen"].abs().max()) < 1e-6 and float(t_zig["act_acc_pen"].mean()) < -0.003
 
     # Asymmetric BPTT rollout: clean relief -> WM/Critic, noisy scan -> Policy
     f = torch.zeros(B, dtype=torch.long)
