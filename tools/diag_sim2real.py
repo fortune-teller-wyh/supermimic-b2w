@@ -214,7 +214,7 @@ def main() -> None:
     meta = ck.get("args", {})
     pi_sd = ck["pi"]
     z_stand = float(ck.get("z_stand", Z_STAND_DEFAULT))
-    z_reset = max(float(ck.get("z_reset", meta.get("z_reset", Z_RESET_DEFAULT))), 0.63)
+    z_reset = max(float(ck.get("z_reset", meta.get("z_reset", Z_RESET_DEFAULT))), 0.595)
     hip_scale = float(meta.get("hip_action_scale", ACTION_SCALE_HIP))
     kp_hip = float(ck.get("kp_hip", meta.get("kp_hip", KP_HIP)))
     kd_hip = float(ck.get("kd_hip", meta.get("kd_hip", KD_HIP)))

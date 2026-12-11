@@ -82,14 +82,14 @@ class RewardCfg:
 
     w_orient: float = 1.2
     sigma_orient: float = 0.015       # tight roll/pitch stabilization for top-mounted arm
-    w_orient_sq: float = -3.5
+    w_orient_sq: float = -2.8
 
     # --- Primary objective: Arm-mount (0.1635, 0, 0.1198) minimum acceleration & jerk ---
-    w_smooth_acc_exp: float = 2.4
+    w_smooth_acc_exp: float = 2.2
     sigma_smooth_acc: float = 1.0
-    w_back_acc_z: float = -1.50       # vertical arm-mount accel a_z^2
+    w_back_acc_z: float = -1.40       # vertical arm-mount accel a_z^2
     w_back_acc_xy: float = -0.22      # uncommanded horizontal surge/sway (a_xy - a_ref_xy)^2
-    w_back_ang_acc_xy: float = -0.04  # strong roll/pitch angular accel alpha_xy^2 suppression
+    w_back_ang_acc_xy: float = -0.03  # roll/pitch angular accel alpha_xy^2 suppression
     w_back_jerk: float = -3.0e-4      # jerk ||da/dt||^2 (2x weight on vertical z-jerk)
     acc_clip: float = 10.0
     ang_acc_clip: float = 20.0
@@ -97,26 +97,26 @@ class RewardCfg:
 
     # --- Motion, anti-splay posture & B2-W 82 kg actuator regularization ---
     w_lin_vel_z: float = -0.60
-    w_ang_vel_xy: float = -0.08
-    w_leg_pos: float = -0.85          # thigh/calf posture return (relaxed 55% on bumps & 50% during pivot step)
-    w_leg_sym: float = -0.60          # L/R leg symmetry (relaxed on oblique/moguls & during pivot diagonal step)
-    w_hip_pos: float = -8.00          # strong always-on anti-splay hip abduction constraint
+    w_ang_vel_xy: float = -0.05
+    w_leg_pos: float = -0.30          # agile thigh/calf posture return (relaxed up to 80% on bumps/split/high/pivot)
+    w_leg_sym: float = -0.50          # L/R leg symmetry (relaxed to 0.0 on split-level, high thresholds & pivot)
+    w_hip_pos: float = -8.00          # strong anti-splay hip abduction constraint (relaxed 55% during pivot)
     w_hip_vel: float = -0.08          # damp lateral hip chatter
     w_leg_vel: float = -0.005
     w_wheel_vel: float = -1.5e-5
-    w_action_rate: float = -0.06      # 1st-order smoothness (preserves 2-8 Hz active suspension)
-    w_action_acc: float = -0.025      # 2nd-order action acceleration ||a_t - 2a_{t-1} + a_{t-2}||^2
+    w_action_rate: float = -0.045     # agile 1st-order smoothness (preserves fluid active suspension)
+    w_action_acc: float = -0.018      # agile 2nd-order action acceleration ||a_t - 2a_{t-1} + a_{t-2}||^2
     w_joint_torque: float = -2.0e-6   # scaled for 82 kg B2-W torques (~6x Go2-W -> ~36x tau^2)
     w_wheel_power: float = -1.0e-4    # positive wheel mechanical power regularization
 
-    # --- Wheelbase protection & Route-2 gentle diagonal pivot stepping ---
-    w_wheelbase: float = -120.0       # hard-style soft wheelbase guard (active across ALL modes)
+    # --- Wheelbase protection, Route-2 diagonal pivot stepping & high-threshold step-over ---
+    w_wheelbase: float = -120.0       # wheelbase guard (relaxed 85% ONLY during >9 cm high-threshold step-over)
     wb_min: float = 0.54              # minimum longitudinal wheelbase [m] (nominal = 0.657 m)
-    wb_max: float = 0.80              # maximum longitudinal wheelbase [m] (prevents fore-aft over-splay)
-    w_pivot_step: float = 1.6         # exp tracking reward for diagonal wheel clearance during in-place pivot
-    sigma_pivot_step: float = 0.025   # clearance tracking width [m]
-    w_pivot_step_sq: float = -25.0    # quadratic clearance tracking penalty during in-place pivot
-    pivot_step_height: float = PIVOT_STEP_HEIGHT  # 0.045 m gentle lift height
+    wb_max: float = 0.72              # tightened max wheelbase [m] (prevents backward leg pushing during turns)
+    w_pivot_step: float = 3.5         # normalized exp tracking reward for diagonal wheel clearance during pivot
+    w_pivot_step_sq: float = -3.5     # normalized quadratic clearance tracking penalty during pivot
+    pivot_step_height: float = PIVOT_STEP_HEIGHT  # 0.055 m real lift height during 360-deg pivot
+    w_step_over: float = 2.5          # feedforward lift guidance approaching >8.5 cm high thresholds
 
     # --- Joint limits, standstill & terrain-gated rolling discipline ---
     w_dof_limits: float = -1.50       # soft joint position limit penalty (0.9x URDF limits)
@@ -336,8 +336,8 @@ class MDP:
 
     @property
     def critic_extra(self) -> int:
-        # err(4) + a_back_h(3) + xi(xi_dim)
-        return 7 + self.xi_dim
+        # err(4) + a_back_h(3) + gait_phase(2) + xi(xi_dim)
+        return 9 + self.xi_dim
 
     def flatten_state(self, S) -> torch.Tensor:
         p, R, v, w, q, qd = S
@@ -512,6 +512,42 @@ class MDP:
         radius_z = WHEEL_RADIUS * torch.sqrt((1.0 - axle_z * axle_z).clamp_min(1e-6)) + WHEEL_HALF_WIDTH * axle_z.abs()
         return p_w, radius_z
 
+    def compute_high_obs_gate(
+        self,
+        p: torch.Tensor,
+        R: torch.Tensor,
+        q: torch.Tensor,
+        vx_cmd: torch.Tensor,
+        wheel_p_w: torch.Tensor | None = None,
+        wheel_hg: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Per-wheel feedforward high-threshold gate in [0, 1] (`step_dh > 8.5 cm -> 1.0 at >=12 cm`).
+
+        Samples `terrain.height` at +0.08, +0.20, +0.32 m ahead of each wheel along heading * sign(vx_cmd).
+        Returns `(step_dh, high_obs_gate)` each of shape `(..., 4)`.
+        """
+        if self.terrain is None or not self._has_fk:
+            z4 = torch.zeros(*p.shape[:-1], 4, device=p.device, dtype=p.dtype)
+            return z4, z4
+        if wheel_p_w is None:
+            wheel_p_w, _ = self.wheel_geometry(p, R, q)
+        if wheel_hg is None:
+            wheel_hg = self.terrain.height(wheel_p_w[..., :2])
+        fx, fy = R[..., 0, 0], R[..., 1, 0]
+        fn = torch.sqrt(fx * fx + fy * fy + 1e-8)
+        dir_sign = torch.where(vx_cmd < -0.05, -torch.ones_like(vx_cmd), torch.ones_like(vx_cmd))
+        ux = (fx / fn * dir_sign).unsqueeze(-1)  # (..., 1)
+        uy = (fy / fn * dir_sign).unsqueeze(-1)
+        wx = wheel_p_w[..., 0]  # (..., 4)
+        wy = wheel_p_w[..., 1]
+        h_max = wheel_hg
+        for d in (0.08, 0.20, 0.32):
+            xy_ahead = torch.stack((wx + d * ux, wy + d * uy), dim=-1)
+            h_max = torch.maximum(h_max, self.terrain.height(xy_ahead))
+        step_dh = (h_max - wheel_hg).clamp_min(0.0)
+        high_obs_gate = ((step_dh - 0.085) / 0.035).clamp(0.0, 1.0)
+        return step_dh, high_obs_gate
+
     def reward(
         self,
         S0,
@@ -575,9 +611,10 @@ class MDP:
         alpha_xy_sq = alpha_x**2 + alpha_y**2
 
         acc_metric = a_err_x**2 + a_err_y**2 + 4.0 * a_z**2
-        r_smooth_acc = c.w_smooth_acc_exp * torch.exp(-acc_metric / c.sigma_smooth_acc)
-        # Slightly relax vertical accel penalty during gentle in-place pivot stepping so 4.5 cm lift isn't suppressed
-        r_acc_z = c.w_back_acc_z * (1.0 - 0.35 * pivot_gate) * (a_z**2)
+        # Relax arm-mount accel penalties by 60% during in-place pivot so 82 kg robot can shift weight & step cleanly
+        pivot_acc_mult = 1.0 - 0.60 * pivot_gate
+        r_smooth_acc = c.w_smooth_acc_exp * pivot_acc_mult * torch.exp(-acc_metric / c.sigma_smooth_acc)
+        r_acc_z = c.w_back_acc_z * pivot_acc_mult * (a_z**2)
         r_acc_xy = c.w_back_acc_xy * (a_err_x**2 + a_err_y**2)
         r_ang_acc_xy = c.w_back_ang_acc_xy * alpha_xy_sq
 
@@ -602,7 +639,8 @@ class MDP:
         flex_dev = leg_dev[..., self.flex_loc_t]
         qd_hip = qd_leg[..., self.hip_loc_t]
 
-        r_hip_pos = c.w_hip_pos * (hip_dev**2).sum(-1)
+        # Relax hip penalty by 55% during in-place pivot for natural lateral weight shift
+        r_hip_pos = c.w_hip_pos * (1.0 - 0.55 * pivot_gate) * (hip_dev**2).sum(-1)
         r_hip_vel = c.w_hip_vel * (qd_hip**2).sum(-1)
 
         if self._has_fk and (
@@ -610,30 +648,43 @@ class MDP:
             or c.w_rolling_leg_motion != 0.0
             or c.w_wheelbase != 0.0
             or c.w_pivot_step != 0.0
+            or c.w_step_over != 0.0
             or self.terrain is not None
         ):
-            p_b = self.wheel_body_positions(q)
-            wb_l = p_b[..., 0, 0] - p_b[..., 2, 0]
-            wb_r = p_b[..., 1, 0] - p_b[..., 3, 0]
-            min_wb = torch.minimum(wb_l, wb_r).detach()
-            wb_lo_viol = (c.wb_min - wb_l).clamp_min(0.0) ** 2 + (c.wb_min - wb_r).clamp_min(0.0) ** 2
-            wb_hi_viol = (wb_l - c.wb_max).clamp_min(0.0) ** 2 + (wb_r - c.wb_max).clamp_min(0.0) ** 2
-            r_wheelbase = c.w_wheelbase * (wb_lo_viol + 0.5 * wb_hi_viol)
-
             wheel_p_w, wheel_rz = self.wheel_geometry(p, R, q)  # (..., 4, 3), (..., 4)
             if self.terrain is not None:
                 full_rel = relief_true if relief_true is not None else self.terrain.relief(p, R)
                 body_relief = full_rel.amax(dim=-1) - full_rel.amin(dim=-1)
                 wheel_hg = self.terrain.height(wheel_p_w[..., :2])  # (..., 4)
+                step_dh, high_obs_gate = self.compute_high_obs_gate(
+                    p, R, q, vx_cmd, wheel_p_w=wheel_p_w, wheel_hg=wheel_hg
+                )
             else:
                 body_relief = torch.zeros_like(v_fwd)
                 wheel_hg = torch.zeros_like(wheel_rz)
+                step_dh = torch.zeros_like(wheel_rz)
+                high_obs_gate = torch.zeros_like(wheel_rz)
 
-            # Relax thigh/calf posture return up to 55% on bumps and 50% during in-place pivot stepping
-            flex_mult = (1.0 - 0.55 * (body_relief / 0.06).clamp(0.0, 1.0)) * (1.0 - 0.50 * pivot_gate)
-            r_leg_pos = c.w_leg_pos * flex_mult * (flex_dev**2).sum(-1)
+            max_high_obs = high_obs_gate.amax(dim=-1)
 
-            # L/R leg symmetry: relaxed on oblique thresholds/moguls AND during diagonal pivot stepping
+            # Wheelbase guard [0.54, 0.72] m (relaxed 85% ONLY while actively stepping over >9 cm high thresholds)
+            p_b = self.wheel_body_positions(q)
+            wb_l = p_b[..., 0, 0] - p_b[..., 2, 0]
+            wb_r = p_b[..., 1, 0] - p_b[..., 3, 0]
+            min_wb = torch.minimum(wb_l, wb_r).detach()
+            max_wb = torch.maximum(wb_l, wb_r).detach()
+            wb_lo_viol = (c.wb_min - wb_l).clamp_min(0.0) ** 2 + (c.wb_min - wb_r).clamp_min(0.0) ** 2
+            wb_hi_viol = (wb_l - c.wb_max).clamp_min(0.0) ** 2 + (wb_r - c.wb_max).clamp_min(0.0) ** 2
+            r_wheelbase = c.w_wheelbase * (1.0 - 0.85 * max_high_obs) * (wb_lo_viol + 0.5 * wb_hi_viol)
+
+            # Relax thigh/calf posture return up to 80% on bumps, split-level gravel, high thresholds & pivot stepping
+            flex_relax = torch.maximum(
+                (body_relief / 0.06).clamp(0.0, 1.0),
+                torch.maximum(pivot_gate, max_high_obs),
+            )
+            r_leg_pos = c.w_leg_pos * (1.0 - 0.80 * flex_relax) * (flex_dev**2).sum(-1)
+
+            # L/R leg symmetry: relaxed ALL THE WAY to 0.0 on split-level (lr_diff >= 5 cm), pivot, or high thresholds
             th_q = q[..., self._fk_thigh]  # FL, FR, RL, RR
             ca_q = q[..., self._fk_calf]
             sym_sq = (
@@ -643,49 +694,66 @@ class MDP:
                 + (ca_q[..., 2] - ca_q[..., 3]) ** 2
             )
             lr_diff = (wheel_hg[..., 0] - wheel_hg[..., 1]).abs() + (wheel_hg[..., 2] - wheel_hg[..., 3]).abs()
-            sym_relax = torch.maximum((lr_diff / 0.06).clamp(0.0, 1.0), pivot_gate)
-            sym_mult = 1.0 - 0.85 * sym_relax
+            sym_relax = torch.maximum(
+                (lr_diff / 0.05).clamp(0.0, 1.0),
+                torch.maximum(pivot_gate, max_high_obs),
+            )
+            sym_mult = 1.0 - 1.0 * sym_relax
             r_leg_sym = c.w_leg_sym * sym_mult * sym_sq
             leg_sym_rms = torch.sqrt(0.25 * sym_sq + 1e-12).detach()
 
             # Terrain-gated rolling discipline: active on flat ground for standstill, straight cruise, AND curved arcs
-            # (disabled only when pivot_gate -> 1 so in-place diagonal stepping is clean!)
             flat_gate = (1.0 - (body_relief - 0.015) / 0.025).clamp(0.0, 1.0)
             roll_gate = 1.0 - pivot_gate
             gate = flat_gate * roll_gate
 
             clearance = wheel_p_w[..., 2] - wheel_rz - wheel_hg  # (..., 4)
             lift_excess = ((clearance - 0.012).clamp_min(0.0) / 0.05) ** 2
-            r_wheel_lift = c.w_wheel_lift * gate * lift_excess.sum(-1)
+            r_wheel_lift = c.w_wheel_lift * gate * (lift_excess * (1.0 - high_obs_gate)).sum(-1)
 
             tilt_relax = ((torch.sqrt(g_xy_sq + 1e-12) - 0.08) / 0.22).clamp(0.0, 1.0)
             r_rolling_motion = c.w_rolling_leg_motion * gate * (qd_leg**2).mean(-1) * (1.0 - 0.8 * tilt_relax)
             wheel_lift_mean = clearance.clamp_min(0.0).mean(-1).detach()
+            wheel_lift_max = clearance.clamp_min(0.0).amax(dim=-1).detach()
 
-            # Gentle diagonal pivot-stepping reward (FL+RR vs FR+RL) gated by pivot_gate
+            # Normalized dual-phase diagonal pivot-stepping reward (FL+RR vs FR+RL) gated by pivot_gate
             if phi is not None and (c.w_pivot_step != 0.0 or c.w_pivot_step_sq != 0.0):
                 s_phi = torch.sin(phi)
-                hA = c.pivot_step_height * torch.relu(s_phi)
-                hB = c.pivot_step_height * torch.relu(-s_phi)
+                H = max(float(c.pivot_step_height), 1e-3)
+                hA = H * torch.relu(s_phi)
+                hB = H * torch.relu(-s_phi)
                 h_des = torch.stack((hA, hB, hB, hA), dim=-1)  # FL, FR, RL, RR
-                c_clamped = clearance.clamp(min=-0.02, max=0.15)
-                step_err_sq = ((c_clamped - h_des) ** 2).mean(dim=-1)
+                err_norm = (clearance.clamp(min=-0.02, max=0.18) - h_des) / H
+                err_ms = (err_norm**2).mean(dim=-1)
                 r_pivot_step = pivot_gate * (
-                    c.w_pivot_step * torch.exp(-step_err_sq / (c.sigma_pivot_step**2))
-                    + c.w_pivot_step_sq * step_err_sq
+                    c.w_pivot_step * torch.exp(-2.0 * err_ms) + c.w_pivot_step_sq * err_ms
                 )
             else:
                 r_pivot_step = torch.zeros_like(v_fwd)
+
+            # Feedforward high-threshold lift guidance (strictly 0 on 5-6 cm low thresholds, active on 12-15 cm)
+            if c.w_step_over != 0.0 and self.terrain is not None:
+                h_over = (step_dh + 0.045).clamp(max=0.22)
+                over_err_norm = (clearance.clamp(min=-0.02, max=0.26) - h_over) / 0.08
+                over_err_sq = over_err_norm**2
+                r_step_over = (
+                    high_obs_gate * c.w_step_over * (torch.exp(-2.0 * over_err_sq) - 0.5 * over_err_sq)
+                ).mean(dim=-1)
+            else:
+                r_step_over = torch.zeros_like(v_fwd)
         else:
             r_wheelbase = torch.zeros_like(v_fwd)
             min_wb = torch.full_like(v_fwd, 0.657)
+            max_wb = torch.full_like(v_fwd, 0.657)
             r_leg_pos = c.w_leg_pos * (flex_dev**2).sum(-1)
             r_leg_sym = torch.zeros_like(v_fwd)
             leg_sym_rms = torch.zeros_like(v_fwd)
             r_wheel_lift = torch.zeros_like(v_fwd)
             r_rolling_motion = torch.zeros_like(v_fwd)
             wheel_lift_mean = torch.zeros_like(v_fwd)
+            wheel_lift_max = torch.zeros_like(v_fwd)
             r_pivot_step = torch.zeros_like(v_fwd)
+            r_step_over = torch.zeros_like(v_fwd)
 
         # Soft joint position limits (0.9x official B2-W URDF limits)
         if self.q_soft_lo_t is not None and self.q_soft_hi_t is not None and c.w_dof_limits != 0.0:
@@ -730,7 +798,7 @@ class MDP:
             + r_height + r_height_sq + r_orient + r_orient_sq
             + r_smooth_acc + r_acc_z + r_acc_xy + r_ang_acc_xy + r_jerk
             + r_vz + r_wxy + r_leg_pos + r_leg_sym + r_hip_pos + r_hip_vel
-            + r_wheelbase + r_pivot_step
+            + r_wheelbase + r_pivot_step + r_step_over
             + r_wheel_lift + r_rolling_motion + r_dof_limits + r_standstill
             + r_lvel + r_wvel + r_rate + r_act_acc + r_torque + r_wpower + r_term
         ) * self.dt
@@ -751,6 +819,7 @@ class MDP:
             "hip_pos": r_hip_pos * self.dt,
             "wheelbase_pen": r_wheelbase * self.dt,
             "pivot_step": r_pivot_step * self.dt,
+            "step_over": r_step_over * self.dt,
             "wheel_lift_pen": r_wheel_lift * self.dt,
             "act_acc_pen": r_act_acc * self.dt,
             "e_vx": e_vx.detach().abs(),
@@ -768,7 +837,9 @@ class MDP:
             "hip_dev_rms": torch.sqrt((hip_dev**2).mean(-1)).detach(),
             "hip_dev_max": hip_dev.abs().amax(dim=-1).detach(),
             "wheel_lift_m": wheel_lift_mean,
+            "wheel_lift_max_m": wheel_lift_max,
             "min_wheelbase_m": min_wb,
+            "max_wheelbase_m": max_wb,
             "terminated": term.detach(),
         }
 
@@ -796,6 +867,7 @@ class MDP:
         a_back_h: torch.Tensor,
         h_ground: torch.Tensor | None = None,
         h_smooth: torch.Tensor | None = None,
+        gait_phase: torch.Tensor | None = None,
     ) -> torch.Tensor:
         p, R, v, w, _, _ = S
         if h_ground is None and self.terrain is not None:
@@ -811,4 +883,9 @@ class MDP:
             (v_b[..., 0] - cmd[..., 0], v_b[..., 1] - cmd[..., 1], w_b[..., 2] - cmd[..., 2], p[..., 2] - h_ref),
             dim=-1,
         )
-        return torch.cat((invariant_features(S, h_ground=h_ground), err, a_back_h.clamp(-10.0, 10.0), xi_n), dim=-1)
+        if gait_phase is None:
+            gait_phase = torch.zeros(*p.shape[:-1], 2, device=p.device, dtype=p.dtype)
+        return torch.cat(
+            (invariant_features(S, h_ground=h_ground), err, a_back_h.clamp(-10.0, 10.0), gait_phase, xi_n),
+            dim=-1,
+        )

@@ -362,11 +362,12 @@ def test_spec_terrain_command_numpy() -> None:
 
     # Spec constants & to_meta()
     assert b2w_spec.SIM_DT == 0.005 and b2w_spec.DECIMATION == 4 and abs(b2w_spec.CONTROL_DT - 0.02) < 1e-9
-    assert b2w_spec.Z_STAND_DEFAULT == 0.56 and b2w_spec.Z_RESET_DEFAULT == 0.63
-    assert b2w_spec.PIVOT_STEP_FREQ == 1.6 and b2w_spec.PIVOT_STEP_HEIGHT == 0.045
+    assert b2w_spec.Z_STAND_DEFAULT == 0.55 and b2w_spec.Z_RESET_DEFAULT == 0.595
+    assert b2w_spec.PIVOT_STEP_FREQ == 1.6 and b2w_spec.PIVOT_STEP_HEIGHT == 0.055
     assert (b2w_spec.KP_HIP, b2w_spec.KD_HIP, b2w_spec.KP_THIGH, b2w_spec.KD_THIGH, b2w_spec.KP_CALF, b2w_spec.KD_CALF) == (
-        200.0, 5.0, 150.0, 4.0, 150.0, 4.0
+        180.0, 4.5, 115.0, 3.0, 115.0, 3.0
     )
+    assert b2w_spec.ACTION_SCALE_LEG == 0.38
     # Pivot gate checks: 0.0 at standstill & cruise/arc turns, 1.0 during pure in-place pivot
     assert b2w_spec.compute_pivot_gate(0.0, 0.0) == 0.0
     assert b2w_spec.compute_pivot_gate(0.7, 0.0) == 0.0
@@ -386,57 +387,61 @@ def test_spec_terrain_command_numpy() -> None:
     assert "lidar" in meta["sensor_extrinsics"] and "arm_mount" in meta["sensor_extrinsics"]
 
     # Scan grid & terrain builders (pure NumPy)
-    assert len(b2w_terrain.SCAN_X_OFFSETS) == 11 and len(b2w_terrain.SCAN_Y_OFFSETS) == 7
-    assert b2w_terrain.TERRAIN_DIM == 77 and b2w_terrain.SCAN_CLIP == 0.50
+    assert len(b2w_terrain.SCAN_X_OFFSETS) == 13 and len(b2w_terrain.SCAN_Y_OFFSETS) == 7
+    assert b2w_terrain.TERRAIN_DIM == 91 and b2w_terrain.SCAN_CLIP == 0.50
 
-    z_mix, xm_m, ym_m, res_m, _ = b2w_terrain.make_mixed_b2w_grid(scale=1.0, seed=0)
-    assert z_mix.shape == (2001, 2001) and abs(res_m - 0.04) < 1e-6 and xm_m == -40.0 and ym_m == -40.0
-    assert np.isfinite(z_mix).all() and float(z_mix.max()) > 0.15
+    z_mix, xm_m, ym_m, res_m, _, tiles_m = b2w_terrain.make_mixed_b2w_grid(scale=1.0, seed=0, return_tiles=True)
+    assert z_mix.shape == (2401, 2401) and abs(res_m - 0.03) < 1e-6 and xm_m == -36.0 and ym_m == -36.0
+    assert len(tiles_m) == 25 and tiles_m.count("flat") == 5 and tiles_m.count("high_thresholds") == 4
+    assert np.isfinite(z_mix).all() and float(z_mix.max()) > 0.14
 
     z_ev, xm_e, ym_e, res_e, ev_lanes = b2w_terrain.make_eval_b2w_grid(scale=1.0)
-    assert np.isfinite(z_ev).all() and abs(res_e - 0.03) < 1e-6 and len(ev_lanes) == 7
+    assert np.isfinite(z_ev).all() and abs(res_e - 0.03) < 1e-6 and len(ev_lanes) == 5
     ev_names = [n for n, _ in ev_lanes]
     assert ev_names == [
-        "flat_cruise",
-        "thresholds_5_10cm",
-        "oblique_thresholds",
-        "gravel_rough",
-        "speed_bumps",
-        "asym_moguls",
-        "turn_and_threshold",
+        "flat_fwd_bwd",
+        "low_threshold",
+        "high_threshold",
+        "asym_gravel",
+        "pivot_360",
     ]
-    # Check flat_cruise lane (y=-18) is flat and thresholds_5_10cm lane (y=-12) reaches ~10 cm at x=7.0 m
-    iy_flat = int(round((-18.0 - ym_e) / res_e))
-    iy_thr = int(round((-12.0 - ym_e) / res_e))
-    ix_x2 = int(round((2.0 - xm_e) / res_e))
-    ix_x45 = int(round((4.5 - xm_e) / res_e))
-    ix_x7 = int(round((7.0 - xm_e) / res_e))
-    assert float(np.abs(z_ev[iy_flat]).max()) < 1e-6, "eval_b2w flat_cruise lane not flat"
-    assert abs(float(z_ev[iy_thr, ix_x2]) - 0.050) < 2e-3
-    assert abs(float(z_ev[iy_thr, ix_x45]) - 0.075) < 2e-3
-    assert abs(float(z_ev[iy_thr, ix_x7]) - 0.100) < 2e-3
+    # Check flat_fwd_bwd (y=-12), low_threshold (y=-6: 5/5.5/6cm), high_threshold (y=0: 14cm @ x=2.2,5.0), pivot_360 (y=+12)
+    iy_flat = int(round((-12.0 - ym_e) / res_e))
+    iy_low = int(round((-6.0 - ym_e) / res_e))
+    iy_hi = int(round((0.0 - ym_e) / res_e))
+    iy_piv = int(round((12.0 - ym_e) / res_e))
+    ix_x22 = int(round((2.2 - xm_e) / res_e))
+    ix_x44 = int(round((4.4 - xm_e) / res_e))
+    ix_x50 = int(round((5.0 - xm_e) / res_e))
+    ix_x66 = int(round((6.6 - xm_e) / res_e))
+    assert float(np.abs(z_ev[iy_flat]).max()) < 1e-6, "eval_b2w flat_fwd_bwd lane not flat"
+    assert float(np.abs(z_ev[iy_piv]).max()) < 1e-6, "eval_b2w pivot_360 lane not flat"
+    assert abs(float(z_ev[iy_low, ix_x22]) - 0.050) < 2e-3
+    assert abs(float(z_ev[iy_low, ix_x44]) - 0.055) < 2e-3
+    assert abs(float(z_ev[iy_low, ix_x66]) - 0.060) < 2e-3
+    assert abs(float(z_ev[iy_hi, ix_x22]) - 0.140) < 2e-3
+    assert abs(float(z_ev[iy_hi, ix_x50]) - 0.140) < 2e-3
 
     z_pg, xm_p, ym_p, res_p, pg_lanes = b2w_terrain.make_playground_diversity_grid(scale=1.0)
     assert np.isfinite(z_pg).all() and abs(res_p - 0.03) < 1e-6 and len(pg_lanes) == 5
     pg_names = [n for n, _ in pg_lanes]
 
     # Deterministic command suites (pure NumPy)
-    clips_b2w, names_b2w = b2w_cmd.make_eval_suite_b2w_np(z_stand=0.56)
-    assert names_b2w == ev_names and len(clips_b2w) == 7
-    # Lane 6 (turn_and_threshold) must integrate to ~0 yaw on flat pad before driving straight into thresholds (t < 3.1s)
-    wz_pivot = clips_b2w[6][:156, 2]
-    net_yaw = float(np.sum(wz_pivot) * b2w_spec.CONTROL_DT)
-    assert abs(net_yaw) < 0.02, f"turn_and_threshold pivot net yaw {net_yaw:.4f} rad != 0"
+    clips_b2w, names_b2w = b2w_cmd.make_eval_suite_b2w_np(z_stand=0.55)
+    assert names_b2w == ev_names and len(clips_b2w) == 5
+    # Lane 4 (pivot_360) must integrate to ~2*pi rad (~360 deg)
+    net_yaw = float(np.sum(clips_b2w[4][:, 2]) * b2w_spec.CONTROL_DT)
+    assert abs(net_yaw - 2.0 * math.pi) < 0.08, f"pivot_360 net yaw {net_yaw:.4f} rad != 2*pi"
 
-    clips_flat, names_flat = b2w_cmd.make_eval_suite_flat_np(z_stand=0.56)
+    clips_flat, names_flat = b2w_cmd.make_eval_suite_flat_np(z_stand=0.55)
     assert len(clips_flat) == 5 and len(names_flat) == 5
 
-    clips_pg, names_pg = b2w_cmd.make_eval_suite_playground_np(z_stand=0.56)
+    clips_pg, names_pg = b2w_cmd.make_eval_suite_playground_np(z_stand=0.55)
     assert names_pg == pg_names and len(clips_pg) == 5
 
     print(
         f"[PASS] spec_terrain_command_numpy (mixed={z_mix.shape}, eval_b2w={z_ev.shape}, "
-        f"playground={z_pg.shape}, pivot_net_yaw={net_yaw:+.2e} rad)"
+        f"playground={z_pg.shape}, pivot_360_yaw={math.degrees(net_yaw):.1f} deg)"
     )
 
 
@@ -485,7 +490,7 @@ def test_cross_module_parity() -> None:
     sim2sim_lits = _extract_string_literals(sim2sim_tree)
     assert sim2sim_mod.SCAN_X_OFFSETS == b2w_terrain.SCAN_X_OFFSETS
     assert sim2sim_mod.SCAN_Y_OFFSETS == b2w_terrain.SCAN_Y_OFFSETS
-    assert sim2sim_mod.TERRAIN_DIM == b2w_terrain.TERRAIN_DIM == 77
+    assert sim2sim_mod.TERRAIN_DIM == b2w_terrain.TERRAIN_DIM == 91
     assert sim2sim_mod.SCAN_CLIP == b2w_terrain.SCAN_CLIP
     assert sim2sim_mod._FOOTPRINT_OFFSETS == b2w_terrain._FOOTPRINT_OFFSETS
 
@@ -524,7 +529,7 @@ def test_cross_module_parity() -> None:
     R_id = np.eye(3, dtype=np.float64)
     sc_clean = lidar_clean.sample(p_probe, R_id, t_b2w_np)
     sc_real = lidar_real.sample(p_probe, R_id, t_b2w_np)
-    assert sc_clean.shape == (77,) and sc_real.shape == (77,)
+    assert sc_clean.shape == (91,) and sc_real.shape == (91,)
     assert np.isfinite(sc_clean).all() and np.isfinite(sc_real).all()
     assert float(np.abs(sc_real).max()) <= sim2sim_mod.SCAN_CLIP + 1e-6
 
@@ -874,8 +879,8 @@ def test_spec_and_wheel_fk() -> None:
     cmd = CommandLib.eval_suite_flat(device="cpu", z_stand=Z_STAND_DEFAULT)
     mdp = MDP(spec, cmd, default_q=default_q, cfg=RewardCfg())
 
-    # 1. Exact B2-W 4-wheel FK touch height: default pose (hip=0, thigh=0.8, calf=-1.5) -> z_touch = 0.62444 m
-    z_touch_exact = 0.35 * (math.cos(0.8) + math.cos(-0.7)) + 0.1129
+    # 1. Exact B2-W 4-wheel FK touch height: default pose (hip=0, thigh=0.88, calf=-1.66) -> z_touch = 0.58470 m
+    z_touch_exact = 0.35 * (math.cos(0.88) + math.cos(0.88 - 1.66)) + 0.1129
     p_touch = torch.tensor([[0.0, 0.0, z_touch_exact]])
     R_id = torch.eye(3).unsqueeze(0)
     q_def = mdp.default_q_leg.unsqueeze(0)
@@ -951,28 +956,28 @@ def test_terrain_b2w_and_scan_noise() -> None:
             assert err < 1e-5, f"{preset}: heightfield/trimesh mismatch {err:.2e}"
 
     t_eval = build_terrain("eval_b2w", device="cpu", scale=1.0)
-    assert t_eval is not None and len(t_eval.eval_lanes) == 7
+    assert t_eval is not None and len(t_eval.eval_lanes) == 5
 
-    # smooth_height attenuates sharp 10 cm threshold on lane 1 (y=-12) and speed bumps on lane 4 (y=+6)
+    # smooth_height attenuates sharp 14 cm threshold on lane 2 (y=0.0)
     xs = torch.linspace(1.0, 9.0, 200)
-    lane1_xy = torch.stack((xs, torch.full_like(xs, -12.0)), dim=-1)
-    h_raw = t_eval.height(lane1_xy)
-    h_sm = t_eval.smooth_height(lane1_xy)
-    assert float(h_raw.max()) > 0.095
-    assert float(h_sm.max()) < 0.045, f"smooth_height should attenuate 0.25m-wide threshold, got {float(h_sm.max()):.4f}"
+    lane2_xy = torch.stack((xs, torch.full_like(xs, 0.0)), dim=-1)
+    h_raw = t_eval.height(lane2_xy)
+    h_sm = t_eval.smooth_height(lane2_xy)
+    assert float(h_raw.max()) > 0.135
+    assert float(h_sm.max()) < 0.075, f"smooth_height should attenuate 0.30m-wide 14cm threshold, got {float(h_sm.max()):.4f}"
 
     # Clean relief vs zero-noise relief_noisy exact identity
-    p = torch.tensor([[1.0, -12.0, 0.60], [3.5, 0.0, 0.60]])
+    p = torch.tensor([[1.16, -6.0, 0.56], [3.5, 0.0, 0.56]])
     R = so3_exp(torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 0.35]]))
     rel_clean = t_eval.relief(p, R)
     rel_zero = t_eval.relief_noisy(p, R)
     assert rel_clean.shape == (2, TERRAIN_DIM)
     assert torch.allclose(rel_clean, rel_zero, atol=1e-6)
 
-    # Threshold detection at x_off=+0.96 m -> x=1.96 m (on top of 5 cm threshold @ x=2.0 m)
+    # Threshold detection at x_off=+1.04 m -> x=2.20 m (on top of 5 cm low_threshold @ x=2.2 m, y=-6.0 m)
     rel_grid = rel_clean[0].view(len(SCAN_X_OFFSETS), len(SCAN_Y_OFFSETS))
-    h_ahead = float(rel_grid[SCAN_X_OFFSETS.index(0.96), SCAN_Y_OFFSETS.index(0.0)])
-    assert 0.040 <= h_ahead <= 0.060, f"Expected ~5 cm threshold at +0.96 m, got {h_ahead:.4f} m"
+    h_ahead = float(rel_grid[SCAN_X_OFFSETS.index(1.04), SCAN_Y_OFFSETS.index(0.0)])
+    assert 0.040 <= h_ahead <= 0.060, f"Expected ~5 cm threshold at +1.04 m, got {h_ahead:.4f} m"
 
     # Realistic noisy scan bounded & different from clean
     cfg_r = ScanNoiseCfg.realistic()
@@ -1006,12 +1011,13 @@ def test_command_lib_b2w() -> None:
     assert cmd.acc_ref.shape == (8 * 400, 3)
     assert float(cmd.cmd[:, 0].min()) >= -1.01 and float(cmd.cmd[:, 0].max()) <= 1.21
     assert float(cmd.cmd[:, 2].min()) >= -1.21 and float(cmd.cmd[:, 2].max()) <= 1.21
-    assert float(cmd.cmd[:, 3].min()) >= 0.529 and float(cmd.cmd[:, 3].max()) <= 0.591
+    assert float(cmd.cmd[:, 3].min()) >= 0.519 and float(cmd.cmd[:, 3].max()) <= 0.581
+    assert cmd.pivot_bins.numel() > 0 and cmd.cruise_bins.numel() > 0
 
-    ev_b2w = CommandLib.eval_suite_b2w(device="cpu", z_stand=0.56)
-    ev_flat = CommandLib.eval_suite_flat(device="cpu", z_stand=0.56)
-    ev_pg = CommandLib.eval_suite_playground(device="cpu", z_stand=0.56)
-    assert len(ev_b2w.names) == 7 and len(ev_flat.names) == 5 and len(ev_pg.names) == 5
+    ev_b2w = CommandLib.eval_suite_b2w(device="cpu", z_stand=0.55)
+    ev_flat = CommandLib.eval_suite_flat(device="cpu", z_stand=0.55)
+    ev_pg = CommandLib.eval_suite_playground(device="cpu", z_stand=0.55)
+    assert len(ev_b2w.names) == 5 and len(ev_flat.names) == 5 and len(ev_pg.names) == 5
 
     # Arm-mount reference acceleration check on slalom_turn (clip 2 of flat suite)
     from supermimic_b2w.spec import CONTROL_DT, DEFAULT_BACK_OFFSET
@@ -1051,6 +1057,7 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
     cmd = CommandLib.eval_suite_b2w(device="cpu", z_stand=Z_STAND_DEFAULT)
     mdp = MDP(spec, cmd, default_q=default_q, cfg=RewardCfg(), terrain=t_eval)
     assert mdp.state_dim == 41 and mdp.wm_out_dim == 40 and mdp.obs_dim == 52 and mdp.xi_dim == 10
+    assert mdp.critic_extra == 9 + XI_DIM
 
     K, Hh, HZ, B = 10, 8, 6, 8
     G = CMD_DIM * K
@@ -1103,6 +1110,13 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
     assert float(t_tuck["wheelbase_pen"][0]) < -0.05
     r_tuck.sum().backward()
     assert q_tuck.grad is not None and float(q_tuck.grad.norm()) > 1e-3
+
+    # Feedforward high-threshold step-over gate: 0 on 5cm low_threshold (y=-6), >0.9 approaching 14cm high_threshold (y=0)
+    p_low = torch.tensor([[1.60, -6.0, Z_STAND_DEFAULT]])
+    p_hi = torch.tensor([[1.60, 0.0, Z_STAND_DEFAULT]])
+    _, g_low = mdp.compute_high_obs_gate(p_low, R[:1], mdp.default_q_leg.unsqueeze(0), torch.tensor([0.5]))
+    _, g_hi = mdp.compute_high_obs_gate(p_hi, R[:1], mdp.default_q_leg.unsqueeze(0), torch.tensor([0.5]))
+    assert float(g_low.max()) == 0.0 and float(g_hi[:, :2].max()) > 0.9
 
     # 2nd-order action acceleration penalty (zig-zag >> linear ramp)
     f0 = torch.zeros(B, dtype=torch.long)
@@ -1331,7 +1345,7 @@ def test_onnx_export_smoke() -> None:
 
         meta = json.loads(Path(json_path).read_text(encoding="utf-8"))
         assert meta["obs_dim"] == 52 and "gait_phase(2)" in meta["obs_layout"]
-        assert meta["scan_dim"] == 77
+        assert meta["scan_dim"] == 91
         assert meta["scan_x_offsets"] == list(SCAN_X_OFFSETS)
         assert meta["scan_y_offsets"] == list(SCAN_Y_OFFSETS)
         assert abs(meta["scan_clip"] - SCAN_CLIP) < 1e-6

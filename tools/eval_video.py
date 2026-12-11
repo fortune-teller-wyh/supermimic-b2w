@@ -256,7 +256,7 @@ def main() -> None:
         ck = torch.load(args.ckpt, map_location=dev, weights_only=False)
         meta = ck.get("args", {})
         z_stand = float(args.z_stand if args.z_stand is not None else ck.get("z_stand", Z_STAND_DEFAULT))
-        z_reset = max(float(ck.get("z_reset", meta.get("z_reset", Z_RESET_DEFAULT))), 0.63)
+        z_reset = max(float(ck.get("z_reset", meta.get("z_reset", Z_RESET_DEFAULT))), 0.595)
         kp_hip = float(ck.get("kp_hip", meta.get("kp_hip", KP_HIP)))
         kd_hip = float(ck.get("kd_hip", meta.get("kd_hip", KD_HIP)))
         kp_thigh = float(ck.get("kp_thigh", meta.get("kp_thigh", KP_THIGH)))
@@ -399,8 +399,11 @@ def main() -> None:
         vx_list, vx_cmd_list, wz_list, wz_cmd_list = [], [], [], []
         z_base_list, z_mount_list, z_mount_ref_list, h_g_list, h_sm_list = [], [], [], [], []
         ab_list, ab_err_list, jerk_list, tilt_list = [], [], [], []
-        leg_dev_list, leg_sym_list, hip_dev_list, hip_max_list, wlift_list, da2_list = [], [], [], [], [], []
+        leg_dev_list, leg_sym_list, hip_dev_list, hip_max_list, wlift_list, wlift_max_list, da2_list = [], [], [], [], [], [], []
+        piv_lift_list = []
         min_wb_m = 10.0
+        max_wb_m = 0.0
+        final_x_m = 0.0
         wheel_sat_steps = 0
         failed = False
 
@@ -460,12 +463,21 @@ def main() -> None:
             hip_dev_deg = math.degrees(float(out["terms"]["hip_dev_rms"][0]))
             hip_max_deg = math.degrees(float(out["terms"]["hip_dev_max"][0]))
             wlift_cm = 100.0 * float(out["terms"]["wheel_lift_m"][0])
+            wlift_max_cm = 100.0 * float(out["terms"].get("wheel_lift_max_m", out["terms"]["wheel_lift_m"])[0])
             da2_v = float(out["terms"]["da2_norm"][0]) if "da2_norm" in out["terms"] else 0.0
             if "min_wheelbase_m" in out["terms"]:
                 min_wb_m = min(min_wb_m, float(out["terms"]["min_wheelbase_m"][0]))
             else:
                 wb_l, wb_r = mdp.wheelbase_lr(q1)
                 min_wb_m = min(min_wb_m, float(torch.minimum(wb_l, wb_r)[0]))
+            if "max_wheelbase_m" in out["terms"]:
+                max_wb_m = max(max_wb_m, float(out["terms"]["max_wheelbase_m"][0]))
+            else:
+                wb_l, wb_r = mdp.wheelbase_lr(q1)
+                max_wb_m = max(max_wb_m, float(torch.maximum(wb_l, wb_r)[0]))
+            final_x_m = float(p1[0, 0])
+            if abs(float(next_cmd[0, 0])) <= 0.15 and abs(float(next_cmd[0, 2])) >= 0.25:
+                piv_lift_list.append(wlift_max_cm)
             v_w_tgt = torch.clamp(ACTION_SCALE_WHEEL * a[0, spec.nl :], -WHEEL_VEL_LIMIT, WHEEL_VEL_LIMIT)
             tau_w_util = float((KD_WHEEL * (v_w_tgt - qd1[0, spec.nl :])).abs().max() / EFFORT_LIMIT_WHEEL)
             if tau_w_util >= 0.98:
@@ -489,6 +501,7 @@ def main() -> None:
             hip_dev_list.append(hip_dev_deg)
             hip_max_list.append(hip_max_deg)
             wlift_list.append(wlift_cm)
+            wlift_max_list.append(wlift_max_cm)
             da2_list.append(da2_v)
             if bool(out["term"][0]):
                 failed = True
@@ -554,6 +567,12 @@ def main() -> None:
         h_rmse = float(np.sqrt(np.mean((z_base_arr - (hsm_arr + z_stand)) ** 2)))
         z_mnt_rmse = float(np.sqrt(np.mean((z_mnt_arr - z_mnt_ref_arr) ** 2)))
 
+        leg_sym_rms_deg = float(np.sqrt(np.mean(np.square(leg_sym_list)))) if leg_sym_list else 0.0
+        pivot_yaw_deg = float(np.degrees(np.sum(wz_arr) * CONTROL_DT))
+        pivot_lift_max_cm = float(np.max(piv_lift_list)) if piv_lift_list else 0.0
+        pivot_lift_p90_cm = float(np.percentile(piv_lift_list, 90)) if piv_lift_list else 0.0
+        high_thresh_lift_max_cm = float(np.max(wlift_max_list)) if wlift_max_list else 0.0
+
         metrics = {
             "vx_rmse": float(np.sqrt(np.mean((vx_arr - vxc_arr) ** 2))),
             "vx_std": vx_std,
@@ -574,12 +593,19 @@ def main() -> None:
             "az_psd": psd,
             "jerk_rms": float(np.sqrt(np.mean(jerk_arr**2))),
             "leg_dev_rms_deg": float(np.sqrt(np.mean(leg_dev_arr**2))),
-            "leg_sym_rms_deg": float(np.sqrt(np.mean(np.square(leg_sym_list)))) if leg_sym_list else 0.0,
+            "leg_sym_rms_deg": leg_sym_rms_deg,
+            "asym_leg_diff_deg": leg_sym_rms_deg,
             "hip_dev_rms_deg": float(np.sqrt(np.mean(hip_dev_arr**2))),
             "hip_dev_max_deg": float(np.max(hip_max_arr)),
             "min_wheelbase_m": float(min_wb_m),
+            "max_wheelbase_m": float(max_wb_m),
             "wheel_sat_frac": float(wheel_sat_steps / max(length, 1)),
             "wheel_lift_cm": float(np.mean(wlift_arr)),
+            "pivot_yaw_deg": pivot_yaw_deg,
+            "pivot_lift_max_cm": pivot_lift_max_cm,
+            "pivot_lift_p90_cm": pivot_lift_p90_cm,
+            "high_thresh_lift_max_cm": high_thresh_lift_max_cm,
+            "final_x_m": float(final_x_m),
             "da2_rms": float(np.sqrt(np.mean(np.square(da2_list)))) if da2_list else 0.0,
             "survived": not failed,
         }
@@ -623,6 +649,7 @@ def main() -> None:
     overall = {k: float(np.mean([summary[c][k] for c in summary])) for k in scalar_keys}
     overall["hip_dev_max_deg"] = float(np.max([summary[c]["hip_dev_max_deg"] for c in summary]))
     overall["min_wheelbase_m"] = float(np.min([summary[c]["min_wheelbase_m"] for c in summary]))
+    overall["max_wheelbase_m"] = float(np.max([summary[c]["max_wheelbase_m"] for c in summary]))
     overall["vx_drop_max"] = float(np.max([summary[c]["vx_drop_max"] for c in summary]))
     overall["az_psd"] = {
         bk: float(np.mean([summary[c]["az_psd"][bk] for c in summary]))

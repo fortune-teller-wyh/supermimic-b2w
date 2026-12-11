@@ -6,8 +6,8 @@ Provides a single unified representation shared by:
   - Pure-NumPy grid builders (`make_mixed_b2w_grid`, `make_eval_b2w_grid`, `make_playground_diversity_grid`)
     for 1:1 MuJoCo `<hfield>` parity without requiring PyTorch
   - Exact GPU surface elevation (`height(xy)` matching triangle split -> 0 mm mismatch)
-  - Low-pass Gaussian reference elevation (`smooth_height(xy)`, default `sigma_smooth=1.10 m`)
-  - Clean privileged heading-frame scan (`relief(p, R)` -> 11x7 = 77 points, clipped to +/-0.50 m)
+  - Low-pass Gaussian reference elevation (`smooth_height(xy)`, default `sigma_smooth=0.95 m`)
+  - Clean privileged heading-frame scan (`relief(p, R)` -> 13x7 = 91 points, clipped to +/-0.50 m)
   - Realistic degraded 3D LiDAR + dual-D435i elevation scan (`relief_noisy(...)` + `ScanNoiseCfg`)
 """
 
@@ -33,15 +33,16 @@ if TYPE_CHECKING:
     import torch as _torch
     import trimesh as _trimesh
 
-# B2-W heading-frame local elevation scan grid (11 longitudinal x 7 lateral = 77 points).
-# Covers rear wheel overhang (-0.75 m), all 4 wheels (+/-0.33 m x, +/-0.24 m y),
-# lateral clearance (+/-0.60 m), and 1.50 m forward lookahead for 5-10 cm thresholds & gravel.
+# B2-W heading-frame local elevation scan grid (13 longitudinal x 7 lateral = 91 points).
+# Denser 12-14 cm longitudinal spacing in the front takeoff zone (+0.04..+0.68 m) and y = +/-0.24 m
+# aligned directly with B2-W wheel tracks (+/-0.2375 m) for crisp 14 cm threshold & split-level sensing.
 SCAN_X_OFFSETS: tuple[float, ...] = (
-    -0.75, -0.50, -0.30, -0.10, 0.10, 0.30, 0.50, 0.72, 0.96, 1.22, 1.50,
+    -0.72, -0.48, -0.30, -0.12, 0.04, 0.18, 0.30, 0.42, 0.54, 0.68, 0.84, 1.04, 1.30,
 )
-SCAN_Y_OFFSETS: tuple[float, ...] = (-0.60, -0.40, -0.20, 0.00, 0.20, 0.40, 0.60)
-TERRAIN_DIM: int = len(SCAN_X_OFFSETS) * len(SCAN_Y_OFFSETS)  # 77
+SCAN_Y_OFFSETS: tuple[float, ...] = (-0.64, -0.44, -0.24, 0.00, 0.24, 0.44, 0.64)
+TERRAIN_DIM: int = len(SCAN_X_OFFSETS) * len(SCAN_Y_OFFSETS)  # 91
 SCAN_CLIP: float = 0.50
+SIGMA_SMOOTH_DEFAULT: float = 0.95
 
 # 9-point footprint around B2-W base center covering (+/-0.42, +/-0.32) m (all 4 wheels + tire radius)
 _FOOTPRINT_OFFSETS: tuple[tuple[float, float], ...] = (
@@ -109,9 +110,11 @@ class HeightfieldTerrain:
         y_min: float,
         res: float,
         device: str = "cpu",
-        sigma_smooth: float = 1.10,
+        sigma_smooth: float = SIGMA_SMOOTH_DEFAULT,
         name: str = "custom",
         eval_lanes: list[tuple[str, tuple[float, float]]] | None = None,
+        tile_types: list[str] | None = None,
+        tile_grid_n: int = 5,
     ):
         if torch is None:
             raise ImportError("PyTorch is required to instantiate HeightfieldTerrain.")
@@ -155,13 +158,50 @@ class HeightfieldTerrain:
         self.terrain_dim = TERRAIN_DIM
         self.scan_clip = SCAN_CLIP
 
+        # Optional tile-type metadata for terrain-aware command matching (0=other, 1=flat, 2=high_thresholds)
+        self.tile_types: list[str] = list(tile_types) if tile_types is not None else []
+        self._tile_grid_n = int(tile_grid_n)
+        if self.tile_types and len(self.tile_types) == self._tile_grid_n * self._tile_grid_n:
+            tid = []
+            for tt in self.tile_types:
+                if tt == "flat":
+                    tid.append(1)
+                elif tt == "high_thresholds":
+                    tid.append(2)
+                else:
+                    tid.append(0)
+            self._tile_id_grid: _torch.Tensor | None = torch.tensor(
+                tid, dtype=torch.int64, device=self.device
+            ).view(self._tile_grid_n, self._tile_grid_n)
+        else:
+            self._tile_id_grid = None
+
     def to(self, device: str) -> "HeightfieldTerrain":
         self.device = str(device)
         self.z = self.z.to(device=self.device)
         self.z_smooth = self.z_smooth.to(device=self.device)
         self.scan_offsets = self.scan_offsets.to(device=self.device)
         self.footprint_offsets = self.footprint_offsets.to(device=self.device)
+        if self._tile_id_grid is not None:
+            self._tile_id_grid = self._tile_id_grid.to(device=self.device)
         return self
+
+    def tile_class_at(self, xy: _torch.Tensor) -> _torch.Tensor:
+        """Return tile class IDs for `(..., 2)` world xy: 0=other, 1=flat, 2=high_thresholds."""
+        if self._tile_id_grid is None:
+            return torch.zeros(xy.shape[:-1], dtype=torch.int64, device=xy.device)
+        n = self._tile_grid_n
+        span_x = max(self.x_max - self.x_min, 1e-6)
+        span_y = max(self.y_max - self.y_min, 1e-6)
+        cx = (((xy[..., 0] - self.x_min) / span_x) * n).long().clamp(0, n - 1)
+        ry = (((xy[..., 1] - self.y_min) / span_y) * n).long().clamp(0, n - 1)
+        return self._tile_id_grid[ry, cx]
+
+    def is_flat_tile(self, xy: _torch.Tensor) -> _torch.Tensor:
+        return self.tile_class_at(xy) == 1
+
+    def is_high_thresh_tile(self, xy: _torch.Tensor) -> _torch.Tensor:
+        return self.tile_class_at(xy) == 2
 
     def in_bounds(self, xy: _torch.Tensor, margin: float = 2.5) -> _torch.Tensor:
         x, y = xy[..., 0], xy[..., 1]
@@ -471,20 +511,20 @@ def _tile_weights_1d(coords: np.ndarray, edges: np.ndarray, blend: float) -> lis
 def make_mixed_b2w_grid(
     scale: float = 1.0,
     seed: int = 0,
-    size: float = 80.0,
-    res: float = 0.04,
-) -> tuple[np.ndarray, float, float, float, list[tuple[str, tuple[float, float]]]]:
-    """Build 80x80 m, res=0.04 m, 5x5=25 C1-blended training heightfield for Unitree B2-W.
+    size: float = 72.0,
+    res: float = 0.03,
+    return_tiles: bool = False,
+):
+    """Build 72x72 m, res=0.03 m, 5x5=25 C1-blended Stage 1 V3 training heightfield for Unitree B2-W.
 
     Tile mix (25 tiles):
-      - flat (2): clean flat cruise & regression
-      - thresholds (5): 5-10 cm sharp trapezoidal thresholds (orthogonal & 45-deg oblique, single & double)
-      - gravel (4): high-frequency gravel/stones (corr=0.18-0.35 m, amp=2.5-5.5 cm)
-      - bumps (3): 5-11 cm raised-cosine speed bumps
-      - moguls (3): asymmetric checkerboard moguls
-      - low_steps (3): 5-10 cm raised rectangular platforms/curbs
-      - waves (3): undulating sine waves (+ cross-wave coupling)
-      - slopes (2): 6-12 deg C1 ramps & ridges
+      - flat (5 / 20%): clean flat ground for 360-deg pivot-stepping & crisp fwd/bwd
+      - low_thresholds_bumps (4 / 16%): 4-8 cm smooth/beveled low thresholds & speed bumps
+      - high_thresholds (4 / 16%): spatial curriculum 10 -> 12 -> 14 -> 15 cm steep thresholds (top=0.25-0.35m, bevel=2.5-3.5cm)
+      - split_level_gravel (4 / 16%): sustained 3-6 m L/R 6-11 cm split-level road + high-freq gravel (corr=0.20m, amp=2.5-3.5cm)
+      - potholes_blocks (3 / 12%): isolated single-wheel discrete blocks & depressions (w=0.35-0.60m, h=5-11cm)
+      - asym_moguls_waves (3 / 12%): 6-9 cm staggered checkerboard moguls & waves
+      - ramps_gravel (2 / 8%): 7-12 deg gravel ramps
     """
     rng = np.random.default_rng(seed)
     half = 0.5 * float(size)
@@ -492,19 +532,25 @@ def make_mixed_b2w_grid(
     xs = -half + np.arange(n, dtype=np.float32) * res
     ys = -half + np.arange(n, dtype=np.float32) * res
 
-    edges = np.linspace(-half, half, 6, dtype=np.float32)  # 5x5 tiles of 16 m each
-    wx_list = _tile_weights_1d(xs, edges, blend=1.6)
-    wy_list = _tile_weights_1d(ys, edges, blend=1.6)
+    edges = np.linspace(-half, half, 6, dtype=np.float32)  # 5x5 tiles of 14.4 m each
+    wx_list = _tile_weights_1d(xs, edges, blend=1.4)
+    wy_list = _tile_weights_1d(ys, edges, blend=1.4)
 
     tile_types = [
-        "flat", "thresholds", "gravel", "bumps", "moguls",
-        "low_steps", "waves", "thresholds", "gravel", "slopes",
-        "bumps", "thresholds", "flat", "moguls", "low_steps",
-        "gravel", "waves", "thresholds", "bumps", "gravel",
-        "slopes", "low_steps", "moguls", "thresholds", "waves",
+        "flat", "flat", "flat", "flat", "flat",
+        "low_thresholds_bumps", "low_thresholds_bumps", "low_thresholds_bumps", "low_thresholds_bumps",
+        "high_thresholds", "high_thresholds", "high_thresholds", "high_thresholds",
+        "split_level_gravel", "split_level_gravel", "split_level_gravel", "split_level_gravel",
+        "potholes_blocks", "potholes_blocks", "potholes_blocks",
+        "asym_moguls_waves", "asym_moguls_waves", "asym_moguls_waves",
+        "ramps_gravel", "ramps_gravel",
     ]
     assert len(tile_types) == 25
     rng.shuffle(tile_types)
+
+    # Spatial curriculum heights across the 4 high_thresholds tiles: 10 -> 12 -> 14 -> 15 cm
+    high_thresh_levels = [0.10, 0.12, 0.14, 0.15]
+    high_thresh_idx = 0
 
     z_total = np.zeros((n, n), dtype=np.float32)
     for idx, ttype in enumerate(tile_types):
@@ -522,92 +568,103 @@ def make_mixed_b2w_grid(
 
         if ttype == "flat":
             zt = np.zeros_like(xx, dtype=np.float32)
-        elif ttype == "thresholds":
-            # 5-10 cm sharp trapezoidal thresholds, orthogonal & 45-deg oblique, single & double pairs
+        elif ttype == "low_thresholds_bumps":
+            # 4-8 cm smooth/beveled low thresholds & raised-cosine speed bumps
             ang = float(rng.choice([0.0, 0.5 * math.pi, 0.25 * math.pi, -0.25 * math.pi]))
             proj = (xx - xc) * math.cos(ang) + (yy - yc) * math.sin(ang)
-            spacing = float(rng.uniform(2.2, 3.2))
-            double_pair = bool(rng.random() < 0.45)
-            base_centers = np.arange(-12.0, 12.1, spacing, dtype=np.float32) + float(rng.uniform(-0.4, 0.4))
-            centers: list[float] = []
-            heights: list[float] = []
-            for bc in base_centers:
-                h_t = float(rng.uniform(0.050, 0.100))
-                centers.append(float(bc))
-                heights.append(h_t)
-                if double_pair:
-                    centers.append(float(bc) + float(rng.uniform(0.75, 1.05)))
-                    heights.append(float(rng.uniform(0.050, 0.095)))
-            top_w = float(rng.uniform(0.18, 0.34))
-            bevel = float(rng.uniform(0.045, 0.075))
+            spacing = float(rng.uniform(2.0, 2.8))
+            centers = np.arange(-10.0, 10.1, spacing, dtype=np.float32) + float(rng.uniform(-0.3, 0.3))
+            if rng.random() < 0.55:
+                heights = [float(rng.uniform(0.040, 0.080)) for _ in centers]
+                top_w = float(rng.uniform(0.18, 0.28))
+                bevel = float(rng.uniform(0.045, 0.070))
+                zt = _trapezoid_thresholds(proj, centers, heights, top_width=top_w, bevel=bevel)
+            else:
+                h_bump = float(rng.uniform(0.045, 0.080))
+                half_w = float(rng.uniform(0.24, 0.38))
+                zt = _raised_cosine_bumps(proj, centers, height=h_bump, half_width=half_w)
+        elif ttype == "high_thresholds":
+            # Spatial curriculum gradient: 10 -> 12 -> 14 -> 15 cm steep thresholds (orthogonal & oblique)
+            base_h = high_thresh_levels[min(high_thresh_idx, len(high_thresh_levels) - 1)]
+            high_thresh_idx += 1
+            ang = float(rng.choice([0.0, 0.5 * math.pi, 0.22 * math.pi, -0.22 * math.pi]))
+            proj = (xx - xc) * math.cos(ang) + (yy - yc) * math.sin(ang)
+            spacing = float(rng.uniform(2.6, 3.4))
+            centers = np.arange(-9.5, 9.6, spacing, dtype=np.float32) + float(rng.uniform(-0.3, 0.3))
+            heights = [float(np.clip(base_h + rng.uniform(-0.008, 0.008), 0.095, 0.155)) for _ in centers]
+            top_w = float(rng.uniform(0.25, 0.35))
+            bevel = float(rng.uniform(0.025, 0.035))
             zt = _trapezoid_thresholds(proj, centers, heights, top_width=top_w, bevel=bevel)
-        elif ttype == "gravel":
-            # High-frequency gravel/stones: corr=0.18-0.35 m, amp=2.5-5.5 cm
+        elif ttype == "split_level_gravel":
+            # Sustained 3-6 m L/R height differential (6-11 cm switching L-high <-> R-high) + high-freq gravel
+            ang = float(rng.choice([0.0, 0.5 * math.pi]))
+            u = (xx - xc) * math.cos(ang) + (yy - yc) * math.sin(ang)
+            v = -(xx - xc) * math.sin(ang) + (yy - yc) * math.cos(ang)
+            seg_len = float(rng.uniform(3.2, 5.5))
+            half_diff = 0.5 * float(rng.uniform(0.060, 0.110))
+            # Alternating longitudinal segments with smooth 0.5 m transitions
+            seg_sign = np.tanh(3.5 * np.sin(math.pi * u / seg_len)).astype(np.float32)
+            # Smooth 0.30 m lateral transition across repeating 2.8 m lane centerlines
+            v_rel = ((v + 1.4) % 2.8) - 1.4
+            lat_sign = (2.0 * _smoothstep_cos((v_rel + 0.15) / 0.30) - 1.0).astype(np.float32)
+            z_split = (half_diff * seg_sign * lat_sign).astype(np.float32)
+            # High-freq gravel (corr=0.20 m, amp=2.5-3.5 cm)
             raw = rng.standard_normal(xx.shape).astype(np.float32)
-            corr_m = float(rng.uniform(0.18, 0.35))
-            sm = scipy.ndimage.gaussian_filter(raw, sigma=corr_m / res, mode="reflect")
+            sm = scipy.ndimage.gaussian_filter(raw, sigma=0.20 / res, mode="reflect")
             std = max(float(sm.std()), 1e-6)
-            target_amp = float(rng.uniform(0.025, 0.055))
-            zt = np.clip((sm / (2.2 * std)) * target_amp, -target_amp * 1.35, target_amp * 1.35).astype(np.float32)
-            # Subtle secondary pebble texture (~0.10 m) for realistic tire chatter
-            peb = scipy.ndimage.gaussian_filter(
-                rng.standard_normal(xx.shape).astype(np.float32), sigma=0.10 / res, mode="reflect"
-            )
-            peb_std = max(float(peb.std()), 1e-6)
-            zt += np.clip((peb / (2.5 * peb_std)) * (0.28 * target_amp), -0.015, 0.015).astype(np.float32)
-        elif ttype == "bumps":
-            h_bump = float(rng.uniform(0.050, 0.110))
-            half_w = float(rng.uniform(0.24, 0.42))
-            spacing = float(rng.uniform(1.8, 2.8))
-            ang = float(rng.choice([0.0, 0.5 * math.pi, 0.25 * math.pi, -0.25 * math.pi]))
-            proj = (xx - xc) * math.cos(ang) + (yy - yc) * math.sin(ang)
-            centers = np.arange(-12.0, 12.1, spacing, dtype=np.float32) + float(rng.uniform(0.0, spacing))
-            zt = _raised_cosine_bumps(proj, centers, height=h_bump, half_width=half_w)
-        elif ttype == "moguls":
-            amp = float(rng.uniform(0.045, 0.075))
-            lx = float(rng.uniform(1.6, 2.4))
+            g_amp = float(rng.uniform(0.025, 0.035))
+            z_grav = np.clip((sm / (2.2 * std)) * g_amp, -g_amp * 1.35, g_amp * 1.35).astype(np.float32)
+            zt = z_split + z_grav
+        elif ttype == "potholes_blocks":
+            # Isolated single-wheel discrete blocks & depressions (w=0.35-0.60 m, h=5-11 cm)
+            zt = np.zeros_like(xx, dtype=np.float32)
+            n_feat = int(rng.integers(26, 38))
+            for _ in range(n_feat):
+                px = xc + float(rng.uniform(-6.2, 6.2))
+                py = yc + float(rng.uniform(-6.2, 6.2))
+                hw = 0.5 * float(rng.uniform(0.35, 0.60))
+                hl = 0.5 * float(rng.uniform(0.35, 0.60))
+                h_mag = float(rng.uniform(0.050, 0.110))
+                sign = 1.0 if rng.random() < 0.60 else -1.0
+                feat = _box_plateau(xx, yy, px - hw, px + hw, py - hl, py + hl, h_mag, bevel=0.05)
+                if sign > 0:
+                    zt = np.maximum(zt, feat)
+                else:
+                    zt = np.minimum(zt, -feat)
+        elif ttype == "asym_moguls_waves":
+            # 6-9 cm staggered checkerboard moguls & waves for fluid wave suspension
+            amp = float(rng.uniform(0.060, 0.090))
+            lx = float(rng.uniform(1.8, 2.6))
             ly = float(rng.uniform(1.0, 1.5))
             ang = float(rng.uniform(0.0, math.pi))
             u = (xx - xc) * math.cos(ang) + (yy - yc) * math.sin(ang)
             v = -(xx - xc) * math.sin(ang) + (yy - yc) * math.cos(ang)
             zt = (amp * np.sin(2.0 * math.pi * u / lx) * np.cos(2.0 * math.pi * v / ly)).astype(np.float32)
-        elif ttype == "low_steps":
-            # 5-10 cm raised rectangular platforms & curbs with beveled risers
-            zt = np.zeros_like(xx, dtype=np.float32)
-            n_plat = int(rng.integers(5, 9))
-            for _ in range(n_plat):
-                px = xc + float(rng.uniform(-6.0, 6.0))
-                py = yc + float(rng.uniform(-6.0, 6.0))
-                hw = float(rng.uniform(0.9, 2.2))
-                hl = float(rng.uniform(0.9, 2.2))
-                h_step = float(rng.uniform(0.050, 0.100))
-                plat = _box_plateau(xx, yy, px - hw, px + hw, py - hl, py + hl, h_step, bevel=0.06)
-                zt = np.maximum(zt, plat)
-        elif ttype == "waves":
-            amp = float(rng.uniform(0.045, 0.085))
-            lam = float(rng.uniform(1.8, 3.2))
-            ang = float(rng.uniform(0.0, math.pi))
-            proj = (xx - xc) * math.cos(ang) + (yy - yc) * math.sin(ang)
-            phase = float(rng.uniform(0.0, 2.0 * math.pi))
-            zt = (amp * np.sin(2.0 * math.pi * proj / lam + phase)).astype(np.float32)
-            if rng.random() < 0.55:
-                proj2 = -(xx - xc) * math.sin(ang) + (yy - yc) * math.cos(ang)
-                zt += (0.45 * amp * np.sin(2.0 * math.pi * proj2 / (lam * 0.9) + 0.7)).astype(np.float32)
-        elif ttype == "slopes":
-            # 6-12 deg C1 ramps/ridges: max slope = amp_h * (2*pi/12) in [0.105, 0.213] rad (~6-12 deg)
+            if rng.random() < 0.50:
+                zt += (0.35 * amp * np.sin(2.0 * math.pi * u / (lx * 1.4) + 0.8)).astype(np.float32)
+        elif ttype == "ramps_gravel":
+            # 7-12 deg C1 ramps overlaid with 2-3 cm gravel
             ang = float(rng.uniform(0.0, math.pi))
             u = (xx - xc) * math.cos(ang) + (yy - yc) * math.sin(ang)
             v = -(xx - xc) * math.sin(ang) + (yy - yc) * math.cos(ang)
-            amp_h = float(rng.uniform(0.20, 0.40))
-            zt = (amp_h * np.sin(2.0 * math.pi * u / 12.0) + 0.06 * np.sin(2.0 * math.pi * v / 10.0)).astype(
+            amp_h = float(rng.uniform(0.24, 0.41))
+            z_ramp = (amp_h * np.sin(2.0 * math.pi * u / 12.0) + 0.05 * np.sin(2.0 * math.pi * v / 10.0)).astype(
                 np.float32
             )
+            raw = rng.standard_normal(xx.shape).astype(np.float32)
+            sm = scipy.ndimage.gaussian_filter(raw, sigma=0.22 / res, mode="reflect")
+            std = max(float(sm.std()), 1e-6)
+            g_amp = float(rng.uniform(0.020, 0.030))
+            z_grav = np.clip((sm / (2.2 * std)) * g_amp, -0.04, 0.04).astype(np.float32)
+            zt = z_ramp + z_grav
         else:
             raise ValueError(f"Unknown tile type: {ttype}")
 
         z_total[r0:r1, c0:c1] += w2d * zt
 
     z_total *= float(scale)
+    if return_tiles:
+        return z_total, -half, -half, float(res), [], tile_types
     return z_total, -half, -half, float(res), []
 
 
@@ -615,19 +672,17 @@ def make_eval_b2w_grid(
     scale: float = 1.0,
     res: float = 0.03,
 ) -> tuple[np.ndarray, float, float, float, list[tuple[str, tuple[float, float]]]]:
-    """Deterministic 7-lane B2-W evaluation terrain (`res=0.03 m`, lanes at y = -18..+18 m).
+    """Deterministic 5-lane Stage 1 V3 B2-W evaluation terrain (`res=0.03 m`, lanes at y = -12..+12 m).
 
     Lanes (all start on a clean flat pad at x=0 and travel along +X):
-      0. y = -18.0 m : flat_cruise        (flat dynamic cruise/turn)
-      1. y = -12.0 m : thresholds_5_10cm  (3 thresholds: 5.0, 7.5, 10.0 cm @ x=2.0, 4.5, 7.0 m, top=0.25m, bevel=6cm)
-      2. y =  -6.0 m : oblique_thresholds (45-deg oblique 6.0 cm @ x=2.4 m & -45-deg 8.0 cm @ x=5.4 m)
-      3. y =   0.0 m : gravel_rough       (high-freq gravel/sand-rock rough, corr=0.22 m, amp=4.0 cm)
-      4. y =  +6.0 m : speed_bumps        (4 raised-cosine bumps H=7.0 cm, half_w=0.32 m @ x=2.0, 4.0, 6.0, 8.0 m)
-      5. y = +12.0 m : asym_moguls        (asymmetric checkerboard moguls A=5.5 cm, lx=2.0 m, ly=1.1 m)
-      6. y = +18.0 m : turn_and_threshold (flat pivot pad -> 6.5 cm @ x=2.4 & 8.5 cm @ x=4.8 + slalom rough)
+      0. y = -12.0 m : flat_fwd_bwd   (clean flat ground: +0.75 m/s fwd -> stop -> -0.65 m/s rev -> stop)
+      1. y =  -6.0 m : low_threshold  (3 low thresholds: 5.0, 5.5, 6.0 cm @ x=2.2, 4.4, 6.6 m, top=0.22m, bevel=5cm)
+      2. y =   0.0 m : high_threshold (2 steep 14.0 cm thresholds @ x=2.2, 5.0 m, top=0.30m, bevel=2.5cm > R_wheel)
+      3. y =  +6.0 m : asym_gravel    (alternating 8 cm L/R split-level shelves x=[1.2,4.2] & [4.6,8.0] + 2.8 cm gravel)
+      4. y = +12.0 m : pivot_360      (clean flat ground: 360-deg in-place diagonal stepping pivot)
     """
-    x_min, x_max = -4.0, 16.0
-    y_min, y_max = -22.0, 22.0
+    x_min, x_max = -4.0, 14.0
+    y_min, y_max = -16.0, 16.0
     nx = int(round((x_max - x_min) / res)) + 1
     ny = int(round((y_max - y_min) / res)) + 1
     xs = x_min + np.arange(nx, dtype=np.float32) * res
@@ -640,67 +695,44 @@ def make_eval_b2w_grid(
         d = np.abs(yy - y_center)
         return _smoothstep_cos((half_w + fade - d) / fade)
 
-    # Lane 0 (y = -18.0): flat_cruise (z = 0)
+    # Lane 0 (y = -12.0): flat_fwd_bwd (z = 0)
 
-    # Lane 1 (y = -12.0): thresholds_5_10cm (5 cm, 7.5 cm, 10 cm @ x=2.0, 4.5, 7.0 m, top=0.25 m, bevel=0.06 m)
+    # Lane 1 (y = -6.0): low_threshold (5.0, 5.5, 6.0 cm @ x=2.2, 4.4, 6.6 m, top=0.22 m, bevel=0.05 m)
     z1 = _trapezoid_thresholds(
-        xx, centers=[2.0, 4.5, 7.0], heights=[0.050, 0.075, 0.100], top_width=0.25, bevel=0.06
+        xx, centers=[2.2, 4.4, 6.6], heights=[0.050, 0.055, 0.060], top_width=0.22, bevel=0.05
     )
-    z += lane_mask(-12.0) * z1
+    z += lane_mask(-6.0) * z1
 
-    # Lane 2 (y = -6.0): oblique_thresholds (45-deg oblique 6 cm & 8 cm thresholds)
-    inv_sqrt2 = math.sqrt(0.5)
-    proj_p45 = (xx - 2.4) * inv_sqrt2 + (yy - (-6.0)) * inv_sqrt2
-    proj_m45 = (xx - 5.4) * inv_sqrt2 - (yy - (-6.0)) * inv_sqrt2
-    z2a = _trapezoid_thresholds(proj_p45, centers=[0.0], heights=[0.060], top_width=0.25, bevel=0.06)
-    z2b = _trapezoid_thresholds(proj_m45, centers=[0.0], heights=[0.080], top_width=0.25, bevel=0.06)
-    z2 = np.maximum(z2a, z2b) * _smoothstep_cos((xx - 0.7) / 0.3)
-    z += lane_mask(-6.0) * z2
+    # Lane 2 (y = 0.0): high_threshold (2 steep 14.0 cm thresholds @ x=2.2, 5.0 m, top=0.30 m, bevel=0.025 m)
+    z2 = _trapezoid_thresholds(
+        xx, centers=[2.2, 5.0], heights=[0.140, 0.140], top_width=0.30, bevel=0.025
+    )
+    z += lane_mask(0.0) * z2
 
-    # Lane 3 (y = 0.0): gravel_rough (deterministic high-freq gravel/sand-rock rough, corr=0.22 m, amp=4.0 cm)
+    # Lane 3 (y = +6.0): asym_gravel
+    #   x in [1.2, 4.2]: left (+y) +4 cm / right (-y) -4 cm (8 cm L/R diff)
+    #   x in [4.6, 8.0]: left (+y) -4 cm / right (-y) +4 cm (8 cm L/R diff)
+    #   smooth lateral transition across y=6.0 over 0.30 m + high-freq gravel (corr=0.20 m, amp=2.8 cm)
+    lat_s = (2.0 * _smoothstep_cos((yy - (6.0 - 0.15)) / 0.30) - 1.0).astype(np.float32)
+    seg_a = _smoothstep_cos((xx - 1.05) / 0.30) * _smoothstep_cos((4.35 - xx) / 0.30)
+    seg_b = _smoothstep_cos((xx - 4.45) / 0.30) * _smoothstep_cos((8.15 - xx) / 0.30)
+    z3_split = (0.040 * lat_s * (seg_a - seg_b)).astype(np.float32)
     rng3 = np.random.default_rng(202603)
     raw3 = rng3.standard_normal((ny, nx)).astype(np.float32)
-    sm3 = scipy.ndimage.gaussian_filter(raw3, sigma=0.22 / res, mode="reflect")
-    sm3 = np.clip((sm3 / (2.2 * max(float(sm3.std()), 1e-6))) * 0.040, -0.055, 0.055).astype(np.float32)
-    ramp3 = _smoothstep_cos((xx - 0.8) / 0.6)
-    z += lane_mask(0.0) * (sm3 * ramp3)
+    sm3 = scipy.ndimage.gaussian_filter(raw3, sigma=0.20 / res, mode="reflect")
+    sm3 = np.clip((sm3 / (2.2 * max(float(sm3.std()), 1e-6))) * 0.028, -0.040, 0.040).astype(np.float32)
+    ramp3 = _smoothstep_cos((xx - 0.8) / 0.4)
+    z += lane_mask(6.0) * (z3_split + sm3 * ramp3)
 
-    # Lane 4 (y = +6.0): speed_bumps (4 raised-cosine bumps H=7.0 cm, half_w=0.32 m)
-    z4 = _raised_cosine_bumps(
-        xx, np.array([2.0, 4.0, 6.0, 8.0], dtype=np.float32), height=0.070, half_width=0.32
-    )
-    z += lane_mask(6.0) * z4
-
-    # Lane 5 (y = +12.0): asym_moguls (asymmetric checkerboard moguls A=5.5 cm)
-    ramp5 = _smoothstep_cos((xx - 0.8) / 0.6)
-    z5 = (
-        0.055
-        * np.sin(2.0 * math.pi * (xx - 0.8) / 2.0)
-        * np.cos(2.0 * math.pi * (yy - 12.0) / 1.1)
-        * ramp5
-    ).astype(np.float32)
-    z += lane_mask(12.0) * z5
-
-    # Lane 6 (y = +18.0): turn_and_threshold (flat pivot pad -> 6.5 cm & 8.5 cm thresholds + slalom rough)
-    z6_thr = _trapezoid_thresholds(
-        xx, centers=[2.4, 4.8], heights=[0.065, 0.085], top_width=0.25, bevel=0.06
-    )
-    rng6 = np.random.default_rng(202606)
-    raw6 = rng6.standard_normal((ny, nx)).astype(np.float32)
-    sm6 = scipy.ndimage.gaussian_filter(raw6, sigma=0.45 / res, mode="reflect")
-    sm6 = np.clip((sm6 / (2.2 * max(float(sm6.std()), 1e-6))) * 0.032, -0.045, 0.045).astype(np.float32)
-    z6 = z6_thr + sm6 * _smoothstep_cos((xx - 5.6) / 0.8)
-    z += lane_mask(18.0) * z6
+    # Lane 4 (y = +12.0): pivot_360 (z = 0)
 
     z *= float(scale)
     eval_lanes: list[tuple[str, tuple[float, float]]] = [
-        ("flat_cruise", (0.0, -18.0)),
-        ("thresholds_5_10cm", (0.0, -12.0)),
-        ("oblique_thresholds", (0.0, -6.0)),
-        ("gravel_rough", (0.0, 0.0)),
-        ("speed_bumps", (0.0, 6.0)),
-        ("asym_moguls", (0.0, 12.0)),
-        ("turn_and_threshold", (0.0, 18.0)),
+        ("flat_fwd_bwd", (0.0, -12.0)),
+        ("low_threshold", (0.0, -6.0)),
+        ("high_threshold", (0.0, 0.0)),
+        ("asym_gravel", (0.0, 6.0)),
+        ("pivot_360", (0.0, 12.0)),
     ]
     return z, x_min, y_min, float(res), eval_lanes
 
@@ -805,11 +837,13 @@ def build_mixed_b2w_terrain(
     device: str = "cpu",
     scale: float = 1.0,
     seed: int = 0,
-    size: float = 80.0,
-    res: float = 0.04,
-    sigma_smooth: float = 1.10,
+    size: float = 72.0,
+    res: float = 0.03,
+    sigma_smooth: float = SIGMA_SMOOTH_DEFAULT,
 ) -> HeightfieldTerrain:
-    z, x_min, y_min, r, lanes = make_mixed_b2w_grid(scale=scale, seed=seed, size=size, res=res)
+    z, x_min, y_min, r, lanes, tile_types = make_mixed_b2w_grid(
+        scale=scale, seed=seed, size=size, res=res, return_tiles=True
+    )
     return HeightfieldTerrain(
         z,
         x_min=x_min,
@@ -819,6 +853,8 @@ def build_mixed_b2w_terrain(
         sigma_smooth=sigma_smooth,
         name=f"mixed_b2w(s={scale:.2f})",
         eval_lanes=lanes,
+        tile_types=tile_types,
+        tile_grid_n=5,
     )
 
 
@@ -826,7 +862,7 @@ def build_eval_b2w_terrain(
     device: str = "cpu",
     scale: float = 1.0,
     res: float = 0.03,
-    sigma_smooth: float = 1.10,
+    sigma_smooth: float = SIGMA_SMOOTH_DEFAULT,
 ) -> HeightfieldTerrain:
     z, x_min, y_min, r, lanes = make_eval_b2w_grid(scale=scale, res=res)
     return HeightfieldTerrain(
@@ -845,7 +881,7 @@ def build_playground_diversity_terrain(
     device: str = "cpu",
     scale: float = 1.0,
     res: float = 0.03,
-    sigma_smooth: float = 1.10,
+    sigma_smooth: float = SIGMA_SMOOTH_DEFAULT,
 ) -> HeightfieldTerrain:
     z, x_min, y_min, r, lanes = make_playground_diversity_grid(scale=scale, res=res)
     return HeightfieldTerrain(
@@ -865,7 +901,7 @@ def build_terrain(
     device: str = "cpu",
     scale: float = 1.0,
     seed: int = 0,
-    sigma_smooth: float = 1.10,
+    sigma_smooth: float = SIGMA_SMOOTH_DEFAULT,
 ) -> HeightfieldTerrain | None:
     """Factory returning `None` for 'flat' or a B2-W `HeightfieldTerrain`."""
     key = str(name).strip().lower()

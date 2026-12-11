@@ -52,6 +52,7 @@ from .spec import (
     RobotSpec,
     compute_pivot_gate,
 )
+from .terrain import SCAN_X_OFFSETS, SCAN_Y_OFFSETS, TERRAIN_DIM
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OFFICIAL_URDF_PATH = os.path.join(REPO_ROOT, "assets", "b2w_urdf", "b2w_description.urdf")
@@ -492,15 +493,16 @@ def _apply_scan_dropout(rel: torch.Tensor, dropout_prob: torch.Tensor | float, p
         if float(p_drop.max()) <= 0.0:
             return rel
         cell_mask = torch.rand_like(rel) < p_drop.unsqueeze(-1)
-        if patch_prob > 0.0 and rel.ndim == 2 and rel.shape[-1] == 77:
+        nx_s, ny_s = len(SCAN_X_OFFSETS), len(SCAN_Y_OFFSETS)
+        if patch_prob > 0.0 and rel.ndim == 2 and rel.shape[-1] == nx_s * ny_s:
             B = rel.shape[0]
             p_patch = (p_drop * (float(patch_prob) / 0.15)).clamp(0.0, float(patch_prob))
             patch_on = torch.rand(B, device=rel.device) < p_patch
             if patch_on.any():
-                cx = torch.randint(0, 10, (B,), device=rel.device)
-                cy = torch.randint(0, 6, (B,), device=rel.device)
-                ix = torch.arange(11, device=rel.device).view(1, 11, 1)
-                iy = torch.arange(7, device=rel.device).view(1, 1, 7)
+                cx = torch.randint(0, max(nx_s - 1, 1), (B,), device=rel.device)
+                cy = torch.randint(0, max(ny_s - 1, 1), (B,), device=rel.device)
+                ix = torch.arange(nx_s, device=rel.device).view(1, nx_s, 1)
+                iy = torch.arange(ny_s, device=rel.device).view(1, 1, ny_s)
                 pmask = (
                     patch_on.view(B, 1, 1)
                     & (ix >= cx.view(B, 1, 1))
@@ -508,7 +510,7 @@ def _apply_scan_dropout(rel: torch.Tensor, dropout_prob: torch.Tensor | float, p
                     & (iy >= cy.view(B, 1, 1))
                     & (iy <= cy.view(B, 1, 1) + 1)
                 )
-                cell_mask = cell_mask | pmask.reshape(B, 77)
+                cell_mask = cell_mask | pmask.reshape(B, nx_s * ny_s)
         return torch.where(cell_mask, torch.zeros_like(rel), rel)
     p_val = float(dropout_prob)
     if p_val <= 0.0:
@@ -1098,15 +1100,34 @@ class B2WSim:
         jp, jv = _t(d.joint_pos), _t(d.joint_vel)
         return (p, R, vel[:, :3], vel[:, 3:6], jp[:, self.q_idx_t], jv[:, self.qd_idx_t])
 
-    def sample_frames(self, n: int):
+    def sample_frames(self, n: int, xy: torch.Tensor | None = None):
         m = self.cmd
+        dev = self.device
         soft = torch.softmax(-20.0 * self.bin_G.clamp(min=0.0, max=self.G_max) / self.G_max, dim=0)
         self.bin_w_avg.mul_(0.999).add_(0.001 * soft)
         probs = 0.5 / m.num_bins + 0.4 * soft + 0.1 * self.bin_w_avg / self.bin_w_avg.sum()
         bins = torch.multinomial(probs, n, replacement=True)
+
+        # Terrain-aware command matching:
+        #   flat tiles -> ~45% in-place pivot clips; high_thresholds tiles -> ~65% steady cruise clips
+        if xy is not None and self.terrain is not None and hasattr(self.terrain, "tile_class_at"):
+            tcls = self.terrain.tile_class_at(xy)
+            pivot_bins = getattr(m, "pivot_bins", None)
+            if pivot_bins is not None and pivot_bins.numel() > 0:
+                use_piv = (tcls == 1) & (torch.rand(n, device=dev) < 0.45)
+                if use_piv.any():
+                    r_idx = torch.randint(0, int(pivot_bins.numel()), (n,), device=dev)
+                    bins = torch.where(use_piv, pivot_bins[r_idx], bins)
+            cruise_bins = getattr(m, "cruise_bins", None)
+            if cruise_bins is not None and cruise_bins.numel() > 0:
+                use_cr = (tcls == 2) & (torch.rand(n, device=dev) < 0.65)
+                if use_cr.any():
+                    r_idx = torch.randint(0, int(cruise_bins.numel()), (n,), device=dev)
+                    bins = torch.where(use_cr, cruise_bins[r_idx], bins)
+
         start = m.bin_start[bins]
         end = torch.minimum(start + 50, m.clip_end[m.bin_clip[bins]])
-        f = start + (torch.rand(n, device=self.device) * (end - start).float()).long()
+        f = start + (torch.rand(n, device=dev) * (end - start).float()).long()
         return f, bins
 
     def reset(
@@ -1119,10 +1140,6 @@ class B2WSim:
             return
         n = len(env_ids)
         dev = self.device
-        if frames is None:
-            frames, bins = self.sample_frames(n)
-        else:
-            bins = self.cmd.frame_bin[frames]
 
         q = self.default_q.unsqueeze(0).repeat(n, 1).clone()
         qd = torch.zeros(n, self.spec.nj, device=dev)
@@ -1160,6 +1177,7 @@ class B2WSim:
             q_hi = self.spec.q_hi.to(dev)
             q[:, self.leg_t] = torch.maximum(torch.minimum(q[:, self.leg_t], q_hi[self.leg_t]), q_lo[self.leg_t])
 
+        xy = None
         if self.terrain is not None:
             if reset_xy is not None:
                 xy = reset_xy.to(device=dev, dtype=torch.float32)
@@ -1178,6 +1196,11 @@ class B2WSim:
         else:
             p = torch.stack((p[:, 0], p[:, 1], self.z_stand + p[:, 2]), dim=-1)
             pose = torch.cat((p + self.scene.env_origins[env_ids], mat_to_quat(R)), dim=-1)
+
+        if frames is None:
+            frames, bins = self.sample_frames(n, xy=xy)
+        else:
+            bins = self.cmd.frame_bin[frames]
 
         self.robot.reset(env_ids=env_ids)
         self.robot.write_root_link_pose_to_sim(pose, env_ids=env_ids)

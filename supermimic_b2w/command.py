@@ -61,74 +61,58 @@ def make_eval_suite_b2w_np(
     z_stand: float = Z_STAND_DEFAULT,
     dt: float = CONTROL_DT,
 ) -> tuple[list[np.ndarray], list[str]]:
-    """Deterministic 7-lane B2-W evaluation suite matching `eval_b2w` terrain lanes (T=650 = 13.0 s).
+    """Deterministic 5-lane Stage 1 V3 B2-W evaluation suite matching `eval_b2w` terrain (T=650 = 13.0 s).
 
-      0. flat_cruise:        dynamic flat cruise, brake, reverse, and gentle curved arc
-      1. thresholds_5_10cm:  steady +0.70 m/s across 5.0 / 7.5 / 10.0 cm thresholds (@ x=2.0, 4.5, 7.0 m)
-      2. oblique_thresholds: steady +0.65 m/s across +45/-45 deg oblique 6 cm & 8 cm thresholds
-      3. gravel_rough:       steady +0.65 m/s across continuous high-freq gravel (corr=0.22 m, amp=4.0 cm)
-      4. speed_bumps:        steady +0.70 m/s across 4 raised-cosine speed bumps (H=7.0 cm @ x=2,4,6,8 m)
-      5. asym_moguls:        steady +0.65 m/s across staggered L/R checkerboard moguls (A=5.5 cm)
-      6. turn_and_threshold: zero-net-yaw pivot on flat pad -> +0.70 m/s over 6.5 & 8.5 cm thresholds + slalom
+      0. flat_fwd_bwd:   flat ground, smooth +0.75 m/s forward -> stop -> -0.65 m/s reverse -> stop
+      1. low_threshold:  steady +0.65 m/s across 3 low thresholds (5.0 / 5.5 / 6.0 cm @ x=2.2, 4.4, 6.6 m)
+      2. high_threshold: steady +0.50 m/s across 2 steep 14.0 cm high thresholds (@ x=2.2, 5.0 m)
+      3. asym_gravel:    steady +0.60 m/s across alternating 8 cm L/R split-level road + 2.8 cm gravel
+      4. pivot_360:      flat ground vx=0, 0.4s wait -> 0.6s ramp -> 7.78s @ +0.75 rad/s -> 0.6s ramp down (~360 deg) -> settle
     """
     T = 650
-    t = np.arange(T, dtype=np.float32) * float(dt)
 
     c0 = _ramp_segment_np(
         T,
         z_stand,
         [
             (0.4, 0.0, 0.0),
-            (1.6, 0.85, 0.0),
-            (4.0, 0.85, 0.0),
-            (5.2, 0.0, 0.0),
-            (6.0, 0.0, 0.0),
-            (7.2, -0.70, 0.0),
-            (9.2, -0.70, 0.0),
-            (10.2, 0.0, 0.0),
-            (11.0, 0.65, 0.45),
-            (13.0, 0.65, 0.45),
+            (1.4, 0.75, 0.0),
+            (4.8, 0.75, 0.0),
+            (5.8, 0.0, 0.0),
+            (6.6, 0.0, 0.0),
+            (7.6, -0.65, 0.0),
+            (11.0, -0.65, 0.0),
+            (12.0, 0.0, 0.0),
+            (13.0, 0.0, 0.0),
         ],
         dt=dt,
     )
-    c1 = _ramp_segment_np(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.70, 0.0), (13.0, 0.70, 0.0)], dt=dt)
-    c2 = _ramp_segment_np(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.65, 0.0), (13.0, 0.65, 0.0)], dt=dt)
-    c3 = _ramp_segment_np(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.65, 0.0), (13.0, 0.65, 0.0)], dt=dt)
-    c4 = _ramp_segment_np(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.70, 0.0), (13.0, 0.70, 0.0)], dt=dt)
-    c5 = _ramp_segment_np(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.65, 0.0), (13.0, 0.65, 0.0)], dt=dt)
+    c1 = _ramp_segment_np(T, z_stand, [(0.3, 0.0, 0.0), (1.1, 0.65, 0.0), (13.0, 0.65, 0.0)], dt=dt)
+    c2 = _ramp_segment_np(T, z_stand, [(0.3, 0.0, 0.0), (1.1, 0.50, 0.0), (13.0, 0.50, 0.0)], dt=dt)
+    c3 = _ramp_segment_np(T, z_stand, [(0.3, 0.0, 0.0), (1.1, 0.60, 0.0), (13.0, 0.60, 0.0)], dt=dt)
 
-    # Exact zero net yaw integral on flat pad (+0.225 + 0.450 + 0.0 - 0.450 - 0.225 = 0) -> faces +X into thresholds
-    c6 = _ramp_segment_np(
+    # Exact 360-deg integral: 0.4s wait, 0.6s cosine ramp up (0.5*0.6*0.75), 7.78s hold (7.78*0.75),
+    # 0.6s cosine ramp down (0.5*0.6*0.75) -> total = (7.78 + 0.60) * 0.75 = 6.285 rad = 360.1 deg
+    c4 = _ramp_segment_np(
         T,
         z_stand,
         [
-            (0.3, 0.0, 0.0),
-            (0.8, 0.0, 0.90),
-            (1.3, 0.0, 0.90),
-            (2.1, 0.0, -0.90),
-            (2.6, 0.0, -0.90),
-            (3.1, 0.0, 0.0),
-            (3.9, 0.70, 0.0),
-            (13.0, 0.70, 0.0),
+            (0.40, 0.0, 0.0),
+            (1.00, 0.0, 0.75),
+            (8.78, 0.0, 0.75),
+            (9.38, 0.0, 0.0),
+            (13.00, 0.0, 0.0),
         ],
         dt=dt,
     )
-    # Gentle slalom once clear of the second threshold (x > 5.4 m, t >= 10.6 s)
-    slalom_mask = t >= 10.6
-    if np.any(slalom_mask):
-        ts = t[slalom_mask] - 10.6
-        env_s = 0.5 * (1.0 - np.cos(math.pi * np.clip(ts / 0.4, 0.0, 1.0)))
-        c6[slalom_mask, 2] = (0.40 * np.sin(2.0 * math.pi * 0.40 * ts) * env_s).astype(np.float32)
 
-    clips = [c0, c1, c2, c3, c4, c5, c6]
+    clips = [c0, c1, c2, c3, c4]
     names = [
-        "flat_cruise",
-        "thresholds_5_10cm",
-        "oblique_thresholds",
-        "gravel_rough",
-        "speed_bumps",
-        "asym_moguls",
-        "turn_and_threshold",
+        "flat_fwd_bwd",
+        "low_threshold",
+        "high_threshold",
+        "asym_gravel",
+        "pivot_360",
     ]
     return clips, names
 
@@ -310,6 +294,12 @@ class CommandLib:
             e = min(s + BIN_FRAMES, int(self.clip_end[c]) + 1)
             self.frame_bin[s:e] = b
 
+        # Specialized bin pools for terrain-aware command matching (flat -> pivot, high_thresholds -> cruise)
+        p_bins = [b for b, c in enumerate(bin_clip) if self.names[c].startswith("pivot")]
+        c_bins = [b for b, c in enumerate(bin_clip) if self.names[c].startswith("cruise")]
+        self.pivot_bins = torch.tensor(p_bins, dtype=torch.long, device=device)
+        self.cruise_bins = torch.tensor(c_bins, dtype=torch.long, device=device)
+
     @staticmethod
     def random(
         device: str = "cpu",
@@ -320,14 +310,14 @@ class CommandLib:
         lin_vel_x: tuple[float, float] = (-1.0, 1.2),
         lin_vel_y: tuple[float, float] = (0.0, 0.0),
         ang_vel_z: tuple[float, float] = (-1.2, 1.2),
-        height: tuple[float, float] = (0.53, 0.59),
+        height: tuple[float, float] = (0.52, 0.58),
         standing_prob: float = 0.12,
-        sine_clip_prob: float = 0.25,
+        sine_clip_prob: float = 0.22,
         sharp_step_prob: float = 0.12,
         seed: int = 0,
         dt: float = CONTROL_DT,
     ) -> "CommandLib":
-        """Generate diverse smooth ramps, sine waves, turns, and occasional brisk steps for B2-W."""
+        """Generate diverse smooth ramps, sine waves, sustained pivots, and steady cruise clips for B2-W."""
         if torch is None:
             raise ImportError("PyTorch is required for CommandLib.random().")
         g = torch.Generator(device="cpu").manual_seed(seed)
@@ -337,10 +327,57 @@ class CommandLib:
 
         rows, lens, names = [], [], []
         h_mid = 0.5 * (height[0] + height[1])
+        n_pivot_clips = max(4, int(round(0.16 * num_clips)))
+        n_cruise_clips = max(4, int(round(0.18 * num_clips)))
 
         for c in range(num_clips):
             block = torch.zeros(clip_frames, CMD_DIM, dtype=torch.float32)
-            if torch.rand(1, generator=g).item() < sine_clip_prob:
+            if c < n_pivot_clips:
+                # Dedicated in-place pivot clips (sustained single-direction 360-deg & reversing pivots)
+                prev = torch.tensor([0.0, 0.0, 0.0, h_mid], dtype=torch.float32)
+                t = 0
+                wz_lo = max(-1.0, float(ang_vel_z[0]))
+                wz_hi = min(1.0, float(ang_vel_z[1]))
+                while t < clip_frames:
+                    n = int(torch.randint(250, 500, (1,), generator=g).item())
+                    n = min(n, clip_frames - t)
+                    if torch.rand(1, generator=g).item() < 0.18:
+                        tgt = torch.tensor([0.0, 0.0, 0.0, randu(*height)], dtype=torch.float32)
+                    else:
+                        sign = 1.0 if torch.rand(1, generator=g).item() < 0.5 else -1.0
+                        mag = randu(0.45, min(0.95, max(abs(wz_lo), abs(wz_hi))))
+                        tgt = torch.tensor([0.0, 0.0, sign * mag, randu(*height)], dtype=torch.float32)
+                    rn = min(int(torch.randint(25, 55, (1,), generator=g).item()), n)
+                    if rn > 1:
+                        alpha = 0.5 * (1.0 - torch.cos(math.pi * torch.linspace(0.0, 1.0, rn)))
+                        block[t : t + rn] = prev.unsqueeze(0) + alpha.unsqueeze(-1) * (tgt - prev).unsqueeze(0)
+                    if rn < n:
+                        block[t + rn : t + n] = tgt
+                    prev = tgt
+                    t += n
+                names.append(f"pivot{c:03d}")
+            elif c < n_pivot_clips + n_cruise_clips:
+                # Dedicated steady/varying straight cruise clips (0.35-0.75 m/s) for high-threshold crossing
+                prev = torch.tensor([0.0, 0.0, 0.0, h_mid], dtype=torch.float32)
+                t = 0
+                while t < clip_frames:
+                    n = int(torch.randint(220, 450, (1,), generator=g).item())
+                    n = min(n, clip_frames - t)
+                    vx_mag = randu(0.35, min(0.78, float(lin_vel_x[1])))
+                    if torch.rand(1, generator=g).item() < 0.15:
+                        vx_mag = -randu(0.35, min(0.65, abs(float(lin_vel_x[0]))))
+                    wz_small = randu(-0.12, 0.12) if torch.rand(1, generator=g).item() < 0.3 else 0.0
+                    tgt = torch.tensor([vx_mag, 0.0, wz_small, randu(*height)], dtype=torch.float32)
+                    rn = min(int(torch.randint(30, 70, (1,), generator=g).item()), n)
+                    if rn > 1:
+                        alpha = 0.5 * (1.0 - torch.cos(math.pi * torch.linspace(0.0, 1.0, rn)))
+                        block[t : t + rn] = prev.unsqueeze(0) + alpha.unsqueeze(-1) * (tgt - prev).unsqueeze(0)
+                    if rn < n:
+                        block[t + rn : t + n] = tgt
+                    prev = tgt
+                    t += n
+                names.append(f"cruise{c:03d}")
+            elif torch.rand(1, generator=g).item() < sine_clip_prob:
                 t_sec = torch.arange(clip_frames, dtype=torch.float32) * dt
                 amp_vx = randu(0.25, max(abs(lin_vel_x[0]), abs(lin_vel_x[1])))
                 bias_vx = randu(-0.2, 0.3)

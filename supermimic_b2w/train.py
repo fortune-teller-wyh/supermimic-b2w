@@ -100,14 +100,14 @@ parser.add_argument("--scan_period_max", type=int, default=4, help="Max ZOH scan
 parser.add_argument("--scan_delay_max", type=int, default=3, help="Max perception lag in 20 ms steps (3 = 60 ms)")
 
 # B2-W geometry, commands, terrain, actuators
-parser.add_argument("--z_stand", type=float, default=0.56, help="Target nominal standing height [m]")
-parser.add_argument("--z_reset", type=float, default=0.63, help="Spawn/reset root height [m] (>=0.63 clears z_touch=0.6244 m)")
+parser.add_argument("--z_stand", type=float, default=0.55, help="Target nominal standing height [m]")
+parser.add_argument("--z_reset", type=float, default=0.595, help="Spawn/reset root height [m] (>=0.595 clears z_touch=0.5847 m)")
 parser.add_argument("--settle_steps", type=int, default=0, help="Optional passive settle diagnostic steps")
 parser.add_argument("--lin_vel_x", type=float, nargs=2, default=(-1.0, 1.2))
 parser.add_argument("--ang_vel_z", type=float, nargs=2, default=(-1.2, 1.2))
 parser.add_argument("--num_clips", type=int, default=128)
 parser.add_argument("--clip_frames", type=int, default=1500)
-parser.add_argument("--log_dir", type=str, default=os.path.join(REPO, "logs", "b2w_scan_v1"))
+parser.add_argument("--log_dir", type=str, default=os.path.join(REPO, "logs", "b2w_scan_v3"))
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--resume", type=str, default=None)
 parser.add_argument("--init_from", type=str, default=None, help="Warm-start from an earlier checkpoint")
@@ -118,19 +118,19 @@ parser.add_argument(
     choices=["flat", "mixed_b2w", "eval_b2w", "playground_diversity"],
 )
 parser.add_argument("--terrain_scale", type=float, default=1.0, help="Vertical amplitude multiplier for terrain heightfield")
-parser.add_argument("--terrain_sigma_smooth", type=float, default=1.10, help="Gaussian low-pass sigma [m] for active-suspension target")
+parser.add_argument("--terrain_sigma_smooth", type=float, default=0.95, help="Gaussian low-pass sigma [m] for active-suspension target")
 parser.add_argument("--hip_action_scale", type=float, default=0.12, help="Hip abduction action scale [rad]")
-parser.add_argument("--kp_hip", type=float, default=200.0)
-parser.add_argument("--kd_hip", type=float, default=5.0)
-parser.add_argument("--kp_thigh", type=float, default=150.0)
-parser.add_argument("--kd_thigh", type=float, default=4.0)
-parser.add_argument("--kp_calf", type=float, default=150.0)
-parser.add_argument("--kd_calf", type=float, default=4.0)
+parser.add_argument("--kp_hip", type=float, default=180.0)
+parser.add_argument("--kd_hip", type=float, default=4.5)
+parser.add_argument("--kp_thigh", type=float, default=115.0)
+parser.add_argument("--kd_thigh", type=float, default=3.0)
+parser.add_argument("--kp_calf", type=float, default=115.0)
+parser.add_argument("--kd_calf", type=float, default=3.0)
 parser.add_argument("--use_armature", type=int, default=1, choices=[0, 1])
 parser.add_argument("--use_prev_action", type=int, default=1, choices=[0, 1])
 parser.add_argument("--prefer_primitive", type=int, default=0, choices=[0, 1], help="1=force primitive visual URDF for fast headless sim")
 
-# Reward weights (aligned with supermimic_b2w/mdp.py RewardCfg defaults)
+# Reward weights (aligned with supermimic_b2w/mdp.py Stage 1 V3 RewardCfg defaults)
 parser.add_argument("--w_track_lin", type=float, default=2.8)
 parser.add_argument("--w_track_lin_sq", type=float, default=-1.50)
 parser.add_argument("--w_track_ang", type=float, default=2.0)
@@ -138,24 +138,25 @@ parser.add_argument("--w_track_ang_sq", type=float, default=-1.20)
 parser.add_argument("--w_height", type=float, default=1.2)
 parser.add_argument("--w_height_sq", type=float, default=-14.0)
 parser.add_argument("--w_orient", type=float, default=1.2)
-parser.add_argument("--w_orient_sq", type=float, default=-3.5)
-parser.add_argument("--w_smooth_acc_exp", type=float, default=2.4)
+parser.add_argument("--w_orient_sq", type=float, default=-2.8)
+parser.add_argument("--w_smooth_acc_exp", type=float, default=2.2)
 parser.add_argument("--sigma_smooth_acc", type=float, default=1.0)
-parser.add_argument("--w_back_acc_z", type=float, default=-1.50)
+parser.add_argument("--w_back_acc_z", type=float, default=-1.40)
 parser.add_argument("--w_back_acc_xy", type=float, default=-0.22)
-parser.add_argument("--w_back_ang_acc_xy", type=float, default=-0.04)
+parser.add_argument("--w_back_ang_acc_xy", type=float, default=-0.03)
 parser.add_argument("--w_back_jerk", type=float, default=-3.0e-4)
-parser.add_argument("--w_leg_pos", type=float, default=-0.85)
-parser.add_argument("--w_leg_sym", type=float, default=-0.60)
+parser.add_argument("--w_leg_pos", type=float, default=-0.30)
+parser.add_argument("--w_leg_sym", type=float, default=-0.50)
 parser.add_argument("--w_hip_pos", type=float, default=-8.00)
 parser.add_argument("--w_hip_vel", type=float, default=-0.08)
 parser.add_argument("--w_wheelbase", type=float, default=-120.0)
 parser.add_argument("--wb_min", type=float, default=0.54)
-parser.add_argument("--wb_max", type=float, default=0.80)
-parser.add_argument("--w_pivot_step", type=float, default=1.6)
-parser.add_argument("--w_pivot_step_sq", type=float, default=-25.0)
-parser.add_argument("--w_action_rate", type=float, default=-0.06)
-parser.add_argument("--w_action_acc", type=float, default=-0.025)
+parser.add_argument("--wb_max", type=float, default=0.72)
+parser.add_argument("--w_pivot_step", type=float, default=3.5)
+parser.add_argument("--w_pivot_step_sq", type=float, default=-3.5)
+parser.add_argument("--w_step_over", type=float, default=2.5)
+parser.add_argument("--w_action_rate", type=float, default=-0.045)
+parser.add_argument("--w_action_acc", type=float, default=-0.018)
 parser.add_argument("--w_joint_torque", type=float, default=-2.0e-6)
 parser.add_argument("--w_wheel_power", type=float, default=-1.0e-4)
 parser.add_argument("--w_dof_limits", type=float, default=-1.50)
@@ -311,6 +312,7 @@ def main() -> None:
         wb_max=args.wb_max,
         w_pivot_step=args.w_pivot_step,
         w_pivot_step_sq=args.w_pivot_step_sq,
+        w_step_over=args.w_step_over,
         w_action_rate=args.w_action_rate,
         w_action_acc=args.w_action_acc,
         w_joint_torque=args.w_joint_torque,
@@ -438,8 +440,8 @@ def main() -> None:
     ).to(dev)
 
     # 4. Hot rollout / loss functions
-    def _critic_input(S, f, xi_n, a_back_h, g):
-        parts = [mdp.critic_features(S, f, xi_n, a_back_h), g]
+    def _critic_input(S, f, xi_n, a_back_h, g, gait_phase=None):
+        parts = [mdp.critic_features(S, f, xi_n, a_back_h, gait_phase=gait_phase), g]
         if terrain is not None:
             parts.append(terrain.relief(S[0], S[1]))
         return torch.cat(parts, dim=-1)
@@ -673,7 +675,8 @@ def main() -> None:
         r_sum = (c_t * r).detach().sum(dim=0)
         rews, dones = r.detach(), d.detach()
 
-        v_boot = critic(_critic_input(S, f, xi_n, a_back_seq[-1], g))
+        gp_boot = mdp.gait_phase_features(f, phi)
+        v_boot = critic(_critic_input(S, f, xi_n, a_back_seq[-1], g, gait_phase=gp_boot))
         J = J + (args.gamma**HZ) * c_end * v_boot
 
         loss = -J.mean()
@@ -694,10 +697,12 @@ def main() -> None:
                 for i in range(6)
             )
             f_c = torch.cat((s["f"].unsqueeze(0), torch.stack(Fs, dim=0)), dim=0).flatten()
+            phi_c = torch.cat((torch.stack(Phis, dim=0), phi.unsqueeze(0)), dim=0).flatten()
+            gp_c = mdp.gait_phase_features(f_c, phi_c)
             g_c = torch.cat((g0.unsqueeze(0), torch.stack(Gs, dim=0)), dim=0).flatten(0, 1)
             ab_c = torch.cat((a_back_0.unsqueeze(0), a_back_seq.detach()), dim=0).flatten(0, 1)
             xi_c = xi_n.unsqueeze(0).expand(HZ + 1, -1, -1).flatten(0, 1)
-            X = _critic_input(S_c, f_c, xi_c, ab_c, g_c).view(HZ + 1, B, -1)
+            X = _critic_input(S_c, f_c, xi_c, ab_c, g_c, gait_phase=gp_c).view(HZ + 1, B, -1)
 
         critic.norm.update(X)
         with torch.no_grad():
@@ -784,6 +789,29 @@ def main() -> None:
             else:
                 noise = torch.where(explore_mask[:, None], ou_structured, args.action_noise * torch.randn_like(a_det))
             noise = noise * act_noise_mult.unsqueeze(0)
+
+            # Structured stepping exploration for `explore_mask` envs ONLY so WorldModel immediately learns
+            # real diagonal pivot lift-off/touch-down & 14 cm high-threshold step-over dynamics
+            if mdp._has_fk:
+                exp_m = (torch.arange(args.num_envs, device=dev) < (args.num_envs // 2)) if warmup_explore else explore_mask
+                c_now = cmd.cmd_at(env.f)
+                pg_now = compute_pivot_gate(c_now[:, 0], c_now[:, 2])
+                piv_m = exp_m & (pg_now > 0.4)
+                if piv_m.any():
+                    s_phi = torch.sin(env.phi)
+                    lA = torch.relu(s_phi)
+                    lB = torch.relu(-s_phi)
+                    lift_4 = torch.stack((lA, lB, lB, lA), dim=-1) * piv_m.float().unsqueeze(-1)
+                    noise[:, mdp._fk_thigh] += 0.35 * lift_4
+                    noise[:, mdp._fk_calf] -= 0.65 * lift_4
+                if terrain is not None:
+                    _, ho_gate = mdp.compute_high_obs_gate(S[0], S[1], S[4], c_now[:, 0])
+                    ho_m = (ho_gate > 0.5) & exp_m.unsqueeze(-1)
+                    if ho_m.any():
+                        ho_w = ho_gate * ho_m.float()
+                        noise[:, mdp._fk_thigh] += 0.65 * ho_w
+                        noise[:, mdp._fk_calf] -= 1.20 * ho_w
+
             a = torch.clamp(a_det + noise, -spec.action_clip, spec.action_clip)
 
             out = env.step(a, scan_obs=scan)

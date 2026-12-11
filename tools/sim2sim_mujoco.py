@@ -61,13 +61,13 @@ SUBSTEPS = int(round(CONTROL_DT / SIM_DT))  # 8
 # Official Unitree B2-W URDF constants (1:1 with supermimic_b2w/spec.py & b2w.xml)
 VEL_LIMIT_BY_TYPE: dict[str, float] = {"hip": 23.0, "thigh": 23.0, "calf": 14.0}
 EFFORT_LIMIT_BY_TYPE: dict[str, float] = {"hip": 200.0, "thigh": 200.0, "calf": 320.0}
-DEFAULT_JOINT_POS_BY_TYPE: dict[str, float] = {"hip": 0.0, "thigh": 0.8, "calf": -1.5, "foot": 0.0}
+DEFAULT_JOINT_POS_BY_TYPE: dict[str, float] = {"hip": 0.0, "thigh": 0.88, "calf": -1.66, "foot": 0.0}
 DEFAULT_BACK_OFFSET: tuple[float, float, float] = (0.1635, 0.0, 0.1198)  # Future Kinova Gen3 mount
-Z_STAND_DEFAULT: float = 0.56
-Z_RESET_DEFAULT: float = 0.63
+Z_STAND_DEFAULT: float = 0.55
+Z_RESET_DEFAULT: float = 0.595
 TERM_HEIGHT_DEFAULT: float = 0.30
 PIVOT_STEP_FREQ: float = 1.6
-PIVOT_STEP_HEIGHT: float = 0.045
+PIVOT_STEP_HEIGHT: float = 0.055
 
 
 def compute_pivot_gate(vx_cmd: float, wz_cmd: float) -> float:
@@ -76,14 +76,14 @@ def compute_pivot_gate(vx_cmd: float, wz_cmd: float) -> float:
     g_v = min(1.0, max(0.0, (0.25 - abs(float(vx_cmd))) / (0.25 - 0.08)))
     return float(g_w * g_v)
 
-# B2-W heading-frame elevation scan grid (11x7 = 77 points, 1:1 with supermimic_b2w/terrain.py)
+# B2-W heading-frame elevation scan grid (13x7 = 91 points, 1:1 with supermimic_b2w/terrain.py)
 SCAN_X_OFFSETS: tuple[float, ...] = (
-    -0.75, -0.50, -0.30, -0.10, 0.10, 0.30, 0.50, 0.72, 0.96, 1.22, 1.50,
+    -0.72, -0.48, -0.30, -0.12, 0.04, 0.18, 0.30, 0.42, 0.54, 0.68, 0.84, 1.04, 1.30,
 )
-SCAN_Y_OFFSETS: tuple[float, ...] = (-0.60, -0.40, -0.20, 0.00, 0.20, 0.40, 0.60)
-TERRAIN_DIM: int = len(SCAN_X_OFFSETS) * len(SCAN_Y_OFFSETS)  # 77
+SCAN_Y_OFFSETS: tuple[float, ...] = (-0.64, -0.44, -0.24, 0.00, 0.24, 0.44, 0.64)
+TERRAIN_DIM: int = len(SCAN_X_OFFSETS) * len(SCAN_Y_OFFSETS)  # 91
 SCAN_CLIP: float = 0.50
-SIGMA_SMOOTH_DEFAULT: float = 1.10
+SIGMA_SMOOTH_DEFAULT: float = 0.95
 
 # 9-point footprint around B2-W base center (+/-0.42, +/-0.32 m) matching supermimic_b2w/terrain.py
 _FOOTPRINT_OFFSETS: tuple[tuple[float, float], ...] = (
@@ -521,9 +521,9 @@ def build_eval_b2w_numpy(
     res: float = 0.03,
     sigma_smooth: float = SIGMA_SMOOTH_DEFAULT,
 ) -> NumpyTerrain:
-    """Deterministic 7-lane B2-W evaluation terrain matching `supermimic_b2w/terrain.py:make_eval_b2w_grid`."""
-    x_min, x_max = -4.0, 16.0
-    y_min, y_max = -22.0, 22.0
+    """Deterministic 5-lane Stage 1 V3 B2-W evaluation terrain matching `supermimic_b2w/terrain.py:make_eval_b2w_grid`."""
+    x_min, x_max = -4.0, 14.0
+    y_min, y_max = -16.0, 16.0
     nx = int(round((x_max - x_min) / res)) + 1
     ny = int(round((y_max - y_min) / res)) + 1
     xs = x_min + np.arange(nx, dtype=np.float32) * res
@@ -535,56 +535,33 @@ def build_eval_b2w_numpy(
     def lane_mask(y_center: float, half_w: float = 2.4, fade: float = 0.5) -> np.ndarray:
         return _smoothstep_cos((half_w + fade - np.abs(yy - y_center)) / fade)
 
-    # Lane 0 (y = -18.0): flat_cruise (z = 0)
-    # Lane 1 (y = -12.0): thresholds_5_10cm
+    # Lane 0 (y = -12.0): flat_fwd_bwd (z = 0)
+
+    # Lane 1 (y = -6.0): low_threshold (5.0, 5.5, 6.0 cm @ x=2.2, 4.4, 6.6 m, top=0.22 m, bevel=0.05 m)
     z1 = _trapezoid_thresholds(
-        xx, centers=[2.0, 4.5, 7.0], heights=[0.050, 0.075, 0.100], top_width=0.25, bevel=0.06
+        xx, centers=[2.2, 4.4, 6.6], heights=[0.050, 0.055, 0.060], top_width=0.22, bevel=0.05
     )
-    z += lane_mask(-12.0) * z1
+    z += lane_mask(-6.0) * z1
 
-    # Lane 2 (y = -6.0): oblique_thresholds (+45 / -45 deg)
-    inv_sqrt2 = math.sqrt(0.5)
-    proj_p45 = (xx - 2.4) * inv_sqrt2 + (yy - (-6.0)) * inv_sqrt2
-    proj_m45 = (xx - 5.4) * inv_sqrt2 - (yy - (-6.0)) * inv_sqrt2
-    z2a = _trapezoid_thresholds(proj_p45, centers=[0.0], heights=[0.060], top_width=0.25, bevel=0.06)
-    z2b = _trapezoid_thresholds(proj_m45, centers=[0.0], heights=[0.080], top_width=0.25, bevel=0.06)
-    z2 = np.maximum(z2a, z2b) * _smoothstep_cos((xx - 0.7) / 0.3)
-    z += lane_mask(-6.0) * z2
+    # Lane 2 (y = 0.0): high_threshold (2 steep 14.0 cm thresholds @ x=2.2, 5.0 m, top=0.30 m, bevel=0.025 m)
+    z2 = _trapezoid_thresholds(
+        xx, centers=[2.2, 5.0], heights=[0.140, 0.140], top_width=0.30, bevel=0.025
+    )
+    z += lane_mask(0.0) * z2
 
-    # Lane 3 (y = 0.0): gravel_rough (seed=202603)
+    # Lane 3 (y = +6.0): asym_gravel (8 cm alternating L/R split-level shelves + 2.8 cm gravel, seed=202603)
+    lat_s = (2.0 * _smoothstep_cos((yy - (6.0 - 0.15)) / 0.30) - 1.0).astype(np.float32)
+    seg_a = _smoothstep_cos((xx - 1.05) / 0.30) * _smoothstep_cos((4.35 - xx) / 0.30)
+    seg_b = _smoothstep_cos((xx - 4.45) / 0.30) * _smoothstep_cos((8.15 - xx) / 0.30)
+    z3_split = (0.040 * lat_s * (seg_a - seg_b)).astype(np.float32)
     rng3 = np.random.default_rng(202603)
     raw3 = rng3.standard_normal((ny, nx)).astype(np.float32)
-    sm3 = scipy.ndimage.gaussian_filter(raw3, sigma=0.22 / res, mode="reflect")
-    sm3 = np.clip((sm3 / (2.2 * max(float(sm3.std()), 1e-6))) * 0.040, -0.055, 0.055).astype(np.float32)
-    ramp3 = _smoothstep_cos((xx - 0.8) / 0.6)
-    z += lane_mask(0.0) * (sm3 * ramp3)
+    sm3 = scipy.ndimage.gaussian_filter(raw3, sigma=0.20 / res, mode="reflect")
+    sm3 = np.clip((sm3 / (2.2 * max(float(sm3.std()), 1e-6))) * 0.028, -0.040, 0.040).astype(np.float32)
+    ramp3 = _smoothstep_cos((xx - 0.8) / 0.4)
+    z += lane_mask(6.0) * (z3_split + sm3 * ramp3)
 
-    # Lane 4 (y = +6.0): speed_bumps
-    z4 = _raised_cosine_bumps(
-        xx, np.array([2.0, 4.0, 6.0, 8.0], dtype=np.float32), height=0.070, half_width=0.32
-    )
-    z += lane_mask(6.0) * z4
-
-    # Lane 5 (y = +12.0): asym_moguls
-    ramp5 = _smoothstep_cos((xx - 0.8) / 0.6)
-    z5 = (
-        0.055
-        * np.sin(2.0 * math.pi * (xx - 0.8) / 2.0)
-        * np.cos(2.0 * math.pi * (yy - 12.0) / 1.1)
-        * ramp5
-    ).astype(np.float32)
-    z += lane_mask(12.0) * z5
-
-    # Lane 6 (y = +18.0): turn_and_threshold (seed=202606)
-    z6_thr = _trapezoid_thresholds(
-        xx, centers=[2.4, 4.8], heights=[0.065, 0.085], top_width=0.25, bevel=0.06
-    )
-    rng6 = np.random.default_rng(202606)
-    raw6 = rng6.standard_normal((ny, nx)).astype(np.float32)
-    sm6 = scipy.ndimage.gaussian_filter(raw6, sigma=0.45 / res, mode="reflect")
-    sm6 = np.clip((sm6 / (2.2 * max(float(sm6.std()), 1e-6))) * 0.032, -0.045, 0.045).astype(np.float32)
-    z6 = z6_thr + sm6 * _smoothstep_cos((xx - 5.6) / 0.8)
-    z += lane_mask(18.0) * z6
+    # Lane 4 (y = +12.0): pivot_360 (z = 0)
 
     z *= float(scale)
     if sigma_smooth > 0.0 and float(np.ptp(z)) > 0.0:
@@ -593,13 +570,11 @@ def build_eval_b2w_numpy(
         z_smooth = z.copy()
 
     eval_lanes = [
-        ("flat_cruise", (0.0, -18.0)),
-        ("thresholds_5_10cm", (0.0, -12.0)),
-        ("oblique_thresholds", (0.0, -6.0)),
-        ("gravel_rough", (0.0, 0.0)),
-        ("speed_bumps", (0.0, 6.0)),
-        ("asym_moguls", (0.0, 12.0)),
-        ("turn_and_threshold", (0.0, 18.0)),
+        ("flat_fwd_bwd", (0.0, -12.0)),
+        ("low_threshold", (0.0, -6.0)),
+        ("high_threshold", (0.0, 0.0)),
+        ("asym_gravel", (0.0, 6.0)),
+        ("pivot_360", (0.0, 12.0)),
     ]
     return NumpyTerrain(
         z=z,
@@ -755,45 +730,34 @@ def build_eval_commands(
     key = suite.strip().lower()
     if key == "eval_b2w":
         T = 650
-        t = np.arange(T, dtype=np.float32) * float(dt)
         c0 = _ramp_segment(
             T,
             z_stand,
             [
-                (0.4, 0.0, 0.0), (1.6, 0.85, 0.0), (4.0, 0.85, 0.0),
-                (5.2, 0.0, 0.0), (6.0, 0.0, 0.0), (7.2, -0.70, 0.0),
-                (9.2, -0.70, 0.0), (10.2, 0.0, 0.0), (11.0, 0.65, 0.45), (13.0, 0.65, 0.45),
+                (0.4, 0.0, 0.0), (1.4, 0.75, 0.0), (4.8, 0.75, 0.0),
+                (5.8, 0.0, 0.0), (6.6, 0.0, 0.0), (7.6, -0.65, 0.0),
+                (11.0, -0.65, 0.0), (12.0, 0.0, 0.0), (13.0, 0.0, 0.0),
             ],
             dt=dt,
         )
-        c1 = _ramp_segment(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.70, 0.0), (13.0, 0.70, 0.0)], dt=dt)
-        c2 = _ramp_segment(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.65, 0.0), (13.0, 0.65, 0.0)], dt=dt)
-        c3 = _ramp_segment(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.65, 0.0), (13.0, 0.65, 0.0)], dt=dt)
-        c4 = _ramp_segment(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.70, 0.0), (13.0, 0.70, 0.0)], dt=dt)
-        c5 = _ramp_segment(T, z_stand, [(0.3, 0.0, 0.0), (1.2, 0.65, 0.0), (13.0, 0.65, 0.0)], dt=dt)
-        c6 = _ramp_segment(
+        c1 = _ramp_segment(T, z_stand, [(0.3, 0.0, 0.0), (1.1, 0.65, 0.0), (13.0, 0.65, 0.0)], dt=dt)
+        c2 = _ramp_segment(T, z_stand, [(0.3, 0.0, 0.0), (1.1, 0.50, 0.0), (13.0, 0.50, 0.0)], dt=dt)
+        c3 = _ramp_segment(T, z_stand, [(0.3, 0.0, 0.0), (1.1, 0.60, 0.0), (13.0, 0.60, 0.0)], dt=dt)
+        c4 = _ramp_segment(
             T,
             z_stand,
             [
-                (0.3, 0.0, 0.0), (0.8, 0.0, 0.90), (1.3, 0.0, 0.90),
-                (2.1, 0.0, -0.90), (2.6, 0.0, -0.90), (3.1, 0.0, 0.0),
-                (3.9, 0.70, 0.0), (13.0, 0.70, 0.0),
+                (0.40, 0.0, 0.0), (1.00, 0.0, 0.75), (8.78, 0.0, 0.75),
+                (9.38, 0.0, 0.0), (13.00, 0.0, 0.0),
             ],
             dt=dt,
         )
-        slalom_mask = t >= 10.6
-        if np.any(slalom_mask):
-            ts = t[slalom_mask] - 10.6
-            env_s = 0.5 * (1.0 - np.cos(math.pi * np.clip(ts / 0.4, 0.0, 1.0)))
-            c6[slalom_mask, 2] = (0.40 * np.sin(2.0 * math.pi * 0.40 * ts) * env_s).astype(np.float32)
         return [
-            ("flat_cruise", c0),
-            ("thresholds_5_10cm", c1),
-            ("oblique_thresholds", c2),
-            ("gravel_rough", c3),
-            ("speed_bumps", c4),
-            ("asym_moguls", c5),
-            ("turn_and_threshold", c6),
+            ("flat_fwd_bwd", c0),
+            ("low_threshold", c1),
+            ("high_threshold", c2),
+            ("asym_gravel", c3),
+            ("pivot_360", c4),
         ]
 
     if key == "playground_diversity":
@@ -1503,8 +1467,8 @@ class B2WMuJoCoEnv:
         lidar_seed: int | None = None,
     ) -> None:
         h0 = self.terrain.max_footprint_height(x0, y0) if self.terrain is not None else 0.0
-        # Enforce wheel-clearance floor (>=0.63 m > z_touch=0.6244 m) so wheels never spawn underground in hfield
-        zr = max(float(self.runner.z_reset if z_reset is None else z_reset), 0.63)
+        # Enforce wheel-clearance floor (>=0.595 m > z_touch=0.5847 m) so wheels never spawn underground in hfield
+        zr = max(float(self.runner.z_reset if z_reset is None else z_reset), 0.595)
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[0] = float(x0)
         self.data.qpos[1] = float(y0)
@@ -1777,12 +1741,11 @@ def run_suite_mujoco(
     # Obstacle-aligned keyframe indices (50 Hz control steps)
     keyframe_steps = {
         "flat_cruise": 160,
-        "thresholds_5_10cm": 535,
-        "oblique_thresholds": 450,
-        "gravel_rough": 300,
-        "speed_bumps": 465,
-        "asym_moguls": 300,
-        "turn_and_threshold": 515,
+        "flat_fwd_bwd": 160,
+        "low_threshold": 240,
+        "high_threshold": 280,
+        "asym_gravel": 260,
+        "pivot_360": 240,
         "steps_updown": 380,
         "gravel_ramp_9deg": 340,
         "discrete_bumps": 360,
@@ -1814,6 +1777,13 @@ def run_suite_mujoco(
             hip_devs_sq, hip_max_deg, leg_devs_sq, leg_syms_sq = [], 0.0, [], []
             da1s, da2s = [], []
             min_wb_m = 10.0
+            max_wb_m = 0.0
+            final_x_m = float(x0)
+            wlift_max_list, piv_lift_list = [], []
+            foot_bids = [
+                mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_BODY, f"{leg}_foot")
+                for leg in ("FL", "FR", "RL", "RR")
+            ]
             wheel_sat_steps = 0
             tau_max = {"hip": 0.0, "thigh": 0.0, "calf": 0.0, "wheel": 0.0}
             tr_t, tr_vx, tr_vxc, tr_wz, tr_wzc, tr_az = [], [], [], [], [], []
@@ -1892,6 +1862,16 @@ def run_suite_mujoco(
                 wb_l = (0.3285 + float(x_h[0])) - (-0.3285 + float(x_h[2]))
                 wb_r = (0.3285 + float(x_h[1])) - (-0.3285 + float(x_h[3]))
                 min_wb_m = min(min_wb_m, min(wb_l, wb_r))
+                max_wb_m = max(max_wb_m, max(wb_l, wb_r))
+                final_x_m = float(p1[0])
+                foot_clrs = []
+                for fbid in foot_bids:
+                    if fbid >= 0:
+                        fp = env.data.xpos[fbid]
+                        fh = terrain.height(float(fp[0]), float(fp[1])) if terrain is not None else 0.0
+                        foot_clrs.append(max(0.0, float(fp[2]) - 0.1129 - fh) * 100.0)
+                step_wlift_max = max(foot_clrs) if foot_clrs else 0.0
+                wlift_max_list.append(step_wlift_max)
                 sym_sq = 0.25 * (
                     (th_q[0] - th_q[1]) ** 2 + (th_q[2] - th_q[3]) ** 2
                     + (ca_q[0] - ca_q[1]) ** 2 + (ca_q[2] - ca_q[3]) ** 2
@@ -1905,6 +1885,8 @@ def run_suite_mujoco(
                 c_idx_next = min(step_i + 1, T - 1)
                 vxc_now = float(cmd_clip[c_idx_next, 0])
                 wzc_now = float(cmd_clip[c_idx_next, 2])
+                if abs(vxc_now) <= 0.15 and abs(wzc_now) >= 0.25:
+                    piv_lift_list.append(step_wlift_max)
                 vx_err = v_fwd - vxc_now
                 vx_e.append(vx_err)
                 if vxc_now > 0.35:
@@ -1992,9 +1974,16 @@ def run_suite_mujoco(
                 "hip_dev_rms_deg": float(np.sqrt(np.mean(hip_devs_sq))),
                 "hip_dev_max_deg": float(hip_max_deg),
                 "min_wheelbase_m": float(min_wb_m),
+                "max_wheelbase_m": float(max_wb_m),
                 "wheel_sat_frac": float(wheel_sat_steps / max(len(azs), 1)),
                 "leg_dev_rms_deg": float(np.sqrt(np.mean(leg_devs_sq))),
                 "leg_sym_rms_deg": float(np.sqrt(np.mean(leg_syms_sq))),
+                "asym_leg_diff_deg": float(np.sqrt(np.mean(leg_syms_sq))),
+                "pivot_yaw_deg": float(np.degrees(np.sum(tr_wz) * CONTROL_DT)),
+                "pivot_lift_max_cm": float(np.max(piv_lift_list)) if piv_lift_list else 0.0,
+                "pivot_lift_p90_cm": float(np.percentile(piv_lift_list, 90)) if piv_lift_list else 0.0,
+                "high_thresh_lift_max_cm": float(np.max(wlift_max_list)) if wlift_max_list else 0.0,
+                "final_x_m": float(final_x_m),
                 "da1_rms": float(np.sqrt(np.mean(np.square(da1s)))),
                 "da2_rms": float(np.sqrt(np.mean(np.square(da2s)))),
                 "az_psd": _az_psd_bands(az_arr),
@@ -2040,6 +2029,7 @@ def run_suite_mujoco(
         "hip_dev_rms_deg": float(np.mean([v["hip_dev_rms_deg"] for v in vals])),
         "hip_dev_max_deg": float(np.max([v["hip_dev_max_deg"] for v in vals])),
         "min_wheelbase_m": float(np.min([v["min_wheelbase_m"] for v in vals])),
+        "max_wheelbase_m": float(np.max([v["max_wheelbase_m"] for v in vals])),
         "wheel_sat_frac": float(np.mean([v["wheel_sat_frac"] for v in vals])),
         "leg_dev_rms_deg": float(np.mean([v["leg_dev_rms_deg"] for v in vals])),
         "leg_sym_rms_deg": float(np.mean([v["leg_sym_rms_deg"] for v in vals])),

@@ -19,26 +19,25 @@ SIM_DT = 0.005
 DECIMATION = 4
 CONTROL_DT = SIM_DT * DECIMATION  # 0.02 s
 
-# Official Unitree B2-W actuator parameters (aligned with unitree_ros b2w_description.urdf):
-#   hip:    firm lateral PD (KP=200, KD=5.0) to support 82.4 kg chassis without sideways splay;
-#           effort=200 Nm, vel=23 rad/s
-#   thigh:  compliant active-suspension PD (KP=150, KD=4.0); effort=200 Nm, vel=23 rad/s
-#   calf:   compliant active-suspension PD (KP=150, KD=4.0); effort=320 Nm, vel=14 rad/s
+# Official Unitree B2-W actuator parameters (Stage 1 V3 agile compliant PD):
+#   hip:    firm lateral PD (KP=180, KD=4.5); effort=200 Nm, vel=23 rad/s
+#   thigh:  agile compliant active-suspension PD (KP=115, KD=3.0); effort=200 Nm, vel=23 rad/s
+#   calf:   agile compliant active-suspension PD (KP=115, KD=3.0); effort=320 Nm, vel=14 rad/s
 #   wheels: velocity-controlled (KP=0, KD=1.0); effort=20 Nm, vel=50 rad/s
-KP_HIP = 200.0
-KD_HIP = 5.0
+KP_HIP = 180.0
+KD_HIP = 4.5
 EFFORT_LIMIT_HIP = 200.0
 VEL_LIMIT_HIP = 23.0
 ARMATURE_HIP = 0.0
 
-KP_THIGH = 150.0
-KD_THIGH = 4.0
+KP_THIGH = 115.0
+KD_THIGH = 3.0
 EFFORT_LIMIT_THIGH = 200.0
 VEL_LIMIT_THIGH = 23.0
 ARMATURE_THIGH = 0.0
 
-KP_CALF = 150.0
-KD_CALF = 4.0
+KP_CALF = 115.0
+KD_CALF = 3.0
 EFFORT_LIMIT_CALF = 320.0
 VEL_LIMIT_CALF = 14.0
 ARMATURE_CALF = 0.0
@@ -58,22 +57,22 @@ JOINT_FRICTION_LEG = 0.02
 JOINT_FRICTION_WHEEL = 0.01
 
 # Action scaling:
-#   hip:   +/-0.36 rad max (ACTION_SCALE_HIP=0.12 * ACTION_CLIP=3.0) cancels ~31 Nm gravity sag cleanly
-#   leg:   +/-0.90 rad max (ACTION_SCALE_LEG=0.30 * ACTION_CLIP=3.0) full stroke over 5-10 cm thresholds
+#   hip:   +/-0.36 rad max (ACTION_SCALE_HIP=0.12 * ACTION_CLIP=3.0) cancels gravity sag cleanly
+#   leg:   +/-1.14 rad max (ACTION_SCALE_LEG=0.38 * ACTION_CLIP=3.0) agile full stroke over 14 cm high thresholds
 #   wheel: +/-36.0 rad/s max (ACTION_SCALE_WHEEL=12.0 * ACTION_CLIP=3.0, <= 50 rad/s motor ceiling)
 ACTION_SCALE_HIP = 0.12
-ACTION_SCALE_LEG = 0.30
+ACTION_SCALE_LEG = 0.38
 ACTION_SCALE_WHEEL = 12.0
 ACTION_CLIP = 3.0
 
-# Nominal standing and reset heights [m] (default pose thigh=0.8, calf=-1.5 gives z_touch=0.6244 m;
-# z_reset >= 0.63 guarantees +5.6 mm wheel-above-ground spawn clearance on hfield/trimesh terrains)
-Z_STAND_DEFAULT = 0.56
-Z_RESET_DEFAULT = 0.63
+# Nominal standing and reset heights [m] (default pose thigh=0.88, calf=-1.66 gives z_touch=0.5847 m;
+# z_reset >= 0.595 guarantees +10.3 mm wheel-above-ground spawn clearance on hfield/trimesh terrains)
+Z_STAND_DEFAULT = 0.55
+Z_RESET_DEFAULT = 0.595
 
-# Route-2 hybrid turning: gentle diagonal trot stepping during in-place pivot (|vx| ~ 0, |wz| > 0.2)
+# Route-2 hybrid turning: diagonal trot stepping during in-place pivot (|vx| ~ 0, |wz| > 0.2)
 PIVOT_STEP_FREQ = 1.6        # Hz
-PIVOT_STEP_HEIGHT = 0.045    # m target wheel clearance during pivot swing
+PIVOT_STEP_HEIGHT = 0.055    # m target wheel clearance during pivot swing
 
 
 def compute_pivot_gate(vx_cmd, wz_cmd):
@@ -137,11 +136,11 @@ CANONICAL_WHEEL_JOINTS = (
 )
 CANONICAL_JOINTS = CANONICAL_LEG_JOINTS + CANONICAL_WHEEL_JOINTS
 
-# Default standing joint angles (z_wheel_touch = 0.6244 m with THIGH=CALF=0.35, R=0.1129)
+# Default standing joint angles (z_wheel_touch = 0.5847 m with THIGH=CALF=0.35, R=0.1129; wb=0.657 m)
 DEFAULT_JOINT_POS_MAP = {
     "hip": 0.0,
-    "thigh": 0.8,
-    "calf": -1.5,
+    "thigh": 0.88,
+    "calf": -1.66,
     "foot": 0.0,
 }
 

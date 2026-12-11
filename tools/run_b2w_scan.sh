@@ -116,7 +116,7 @@ if [[ "${SKIP_TRAIN}" -eq 0 ]]; then
     --env_spacing 2.2 \
     --terrain mixed_b2w \
     --terrain_scale 1.0 \
-    --terrain_sigma_smooth 1.10 \
+    --terrain_sigma_smooth 0.95 \
     --policy_scan 1 \
     --scan_dr 1 \
     --dr 1 \
@@ -134,14 +134,14 @@ if [[ "${SKIP_TRAIN}" -eq 0 ]]; then
     --g_bias_max 0.020 \
     --w_bias_max 0.04 \
     --const_goal_frac 0.30 \
-    --z_stand 0.56 \
-    --z_reset 0.63 \
+    --z_stand 0.55 \
+    --z_reset 0.595 \
     --lin_vel_x -1.0 1.2 \
     --ang_vel_z -1.2 1.2 \
     --hip_action_scale 0.12 \
-    --kp_hip 200.0 --kd_hip 5.0 \
-    --kp_thigh 150.0 --kd_thigh 4.0 \
-    --kp_calf 150.0 --kd_calf 4.0 \
+    --kp_hip 180.0 --kd_hip 4.5 \
+    --kp_thigh 115.0 --kd_thigh 3.0 \
+    --kp_calf 115.0 --kd_calf 3.0 \
     --use_armature 1 \
     --use_prev_action 1 \
     --amp bf16 \
