@@ -110,10 +110,12 @@ class RewardCfg:
     w_wheel_power: float = -1.0e-4    # positive wheel mechanical power regularization
 
     # --- Wheelbase protection, Route-2 diagonal pivot stepping & high-threshold step-over ---
-    w_wheelbase: float = -120.0       # wheelbase guard (relaxed 85% ONLY during >9 cm high-threshold step-over)
+    w_wheel_align: float = 0.0        # squared fore-aft offset between left/right wheel centers [m²]
+    w_wheelbase: float = -120.0       # wheelbase guard with unrelaxed deep-compression costs
     wb_min: float = 0.54              # minimum longitudinal wheelbase [m] (nominal = 0.657 m)
     wb_max: float = 0.72              # tightened max wheelbase [m] (prevents backward leg pushing during turns)
     w_pivot_step: float = 4.5         # normalized exp tracking reward for body+world diagonal lift during pivot
+    w_pivot_pair: float = 0.0        # worst normalized clearance error on each diagonal
     w_pivot_step_sq: float = -4.5     # normalized quadratic clearance tracking penalty during pivot
     pivot_step_height: float = PIVOT_STEP_HEIGHT  # 0.055 m real lift height during 360-deg pivot
     w_step_over: float = 2.5          # feedforward lift guidance approaching >8.5 cm high thresholds
@@ -646,8 +648,8 @@ class MDP:
         if self._has_fk and (
             c.w_wheel_lift != 0.0
             or c.w_rolling_leg_motion != 0.0
-            or c.w_wheelbase != 0.0
-            or c.w_pivot_step != 0.0
+            or c.w_wheelbase != 0.0 or c.w_wheel_align != 0.0
+            or c.w_pivot_step != 0.0 or c.w_pivot_step_sq != 0.0 or c.w_pivot_pair != 0.0
             or c.w_step_over != 0.0
             or self.terrain is not None
         ):
@@ -667,15 +669,20 @@ class MDP:
 
             max_high_obs = high_obs_gate.amax(dim=-1)
 
-            # Wheelbase guard [0.54, 0.72] m (relaxed 85% ONLY while actively stepping over >9 cm high thresholds)
+            # Match FL/RL and FR/RR so an obstacle only relaxes the affected side.
             p_b = self.wheel_body_positions(q)
             wb_l = p_b[..., 0, 0] - p_b[..., 2, 0]
             wb_r = p_b[..., 1, 0] - p_b[..., 3, 0]
             min_wb = torch.minimum(wb_l, wb_r).detach()
             max_wb = torch.maximum(wb_l, wb_r).detach()
-            wb_lo_viol = (c.wb_min - wb_l).clamp_min(0.0) ** 2 + (c.wb_min - wb_r).clamp_min(0.0) ** 2
-            wb_hi_viol = (wb_l - c.wb_max).clamp_min(0.0) ** 2 + (wb_r - c.wb_max).clamp_min(0.0) ** 2
-            r_wheelbase = c.w_wheelbase * (1.0 - 0.85 * max_high_obs) * (wb_lo_viol + 0.5 * wb_hi_viol)
+            wb = torch.stack((wb_l, wb_r), dim=-1)
+            side_gate = torch.maximum(high_obs_gate[..., :2], high_obs_gate[..., 2:])
+            short = (c.wb_min - wb).clamp_min(0.0)
+            long = (wb - c.wb_max).clamp_min(0.0)
+            ordinary = (1.0 - 0.85 * side_gate) * (short.square() + 0.5 * long.square())
+            # With wb_min=0.54 m, add progressively stronger costs below 0.48 and 0.42 m.
+            deep = 4.0 * (short - 0.06).clamp_min(0.0).square() + 12.0 * (short - 0.12).clamp_min(0.0).square()
+            r_wheelbase = c.w_wheelbase * (ordinary + deep).sum(dim=-1)
 
             # Relax thigh/calf posture return up to 80% on bumps, split-level gravel, high thresholds & pivot stepping
             flex_relax = torch.maximum(
@@ -704,6 +711,11 @@ class MDP:
 
             # Terrain-gated rolling discipline: active on flat ground for standstill, straight cruise, AND curved arcs
             flat_gate = (1.0 - (body_relief - 0.015) / 0.025).clamp(0.0, 1.0)
+            # Straight travel and stops favor paired wheel centers. Allow independent legs over obstacles.
+            stagger = p_b[..., 0::2, 0] - p_b[..., 1::2, 0]
+            turn_relax = 1.0 - 0.7 * wz_cmd.abs().clamp(max=1.0)
+            align_gate = (flat_gate * sym_mult * turn_relax).detach()
+            r_wheel_align = c.w_wheel_align * align_gate * stagger.square().sum(dim=-1)
             roll_gate = 1.0 - pivot_gate
             gate = flat_gate * roll_gate
 
@@ -719,7 +731,7 @@ class MDP:
             # Normalized dual-phase diagonal pivot-stepping reward (FL+RR vs FR+RL) gated by pivot_gate:
             # Combines body-frame wheel-center retraction target (7.0 cm swing -> eliminates ground-contact dead-zone!)
             # with world-frame wheel clearance tracking (5.5 cm swing).
-            if phi is not None and (c.w_pivot_step != 0.0 or c.w_pivot_step_sq != 0.0):
+            if phi is not None and (c.w_pivot_step != 0.0 or c.w_pivot_step_sq != 0.0 or c.w_pivot_pair != 0.0):
                 s_phi = torch.sin(phi)
                 H = max(float(c.pivot_step_height), 1e-3)
                 hA_w = H * torch.relu(s_phi)
@@ -735,6 +747,11 @@ class MDP:
                 r_pivot_step = pivot_gate * (
                     c.w_pivot_step * torch.exp(-2.0 * step_err2) + c.w_pivot_step_sq * step_err2
                 )
+                if c.w_pivot_pair != 0.0:
+                    # Clearance is differentiable in imagined states. Each pair tracks swing or ground together.
+                    e2 = err_w.square()
+                    pair_error = 0.5 * (torch.maximum(e2[..., 0], e2[..., 3]) + torch.maximum(e2[..., 1], e2[..., 2]))
+                    r_pivot_step = r_pivot_step + pivot_gate * c.w_pivot_pair * pair_error
             else:
                 r_pivot_step = torch.zeros_like(v_fwd)
 
@@ -750,6 +767,7 @@ class MDP:
                 r_step_over = torch.zeros_like(v_fwd)
         else:
             r_wheelbase = torch.zeros_like(v_fwd)
+            r_wheel_align = torch.zeros_like(v_fwd)
             min_wb = torch.full_like(v_fwd, 0.657)
             max_wb = torch.full_like(v_fwd, 0.657)
             r_leg_pos = c.w_leg_pos * (flex_dev**2).sum(-1)
@@ -805,7 +823,7 @@ class MDP:
             + r_height + r_height_sq + r_orient + r_orient_sq
             + r_smooth_acc + r_acc_z + r_acc_xy + r_ang_acc_xy + r_jerk
             + r_vz + r_wxy + r_leg_pos + r_leg_sym + r_hip_pos + r_hip_vel
-            + r_wheelbase + r_pivot_step + r_step_over
+            + r_wheelbase + r_wheel_align + r_pivot_step + r_step_over
             + r_wheel_lift + r_rolling_motion + r_dof_limits + r_standstill
             + r_lvel + r_wvel + r_rate + r_act_acc + r_torque + r_wpower + r_term
         ) * self.dt
@@ -825,6 +843,7 @@ class MDP:
             "jerk": r_jerk * self.dt,
             "hip_pos": r_hip_pos * self.dt,
             "wheelbase_pen": r_wheelbase * self.dt,
+            "wheel_align_pen": r_wheel_align * self.dt,
             "pivot_step": r_pivot_step * self.dt,
             "step_over": r_step_over * self.dt,
             "wheel_lift_pen": r_wheel_lift * self.dt,

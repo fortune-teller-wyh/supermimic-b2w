@@ -7,9 +7,15 @@
 
 `supermimic-b2w` ports the SuperMimic differentiable world-model + 16-step BPTT control architecture to the **Unitree B2-W** (~82.4 kg heavy-duty four-wheeled quadruped) on **Isaac Sim 5.1 + Isaac Lab 2.3**, paired with a zero-PyTorch **MuJoCo + ONNX Runtime** cross-engine Sim2Sim verifier and hardware-ready `OnnxPolicyRunner`.
 
-Unlike generic velocity-tracking controllers, Stage 1 trains a **77-point LiDAR elevation-scan** bare-robot locomotion policy explicitly minimizing 3-axis linear acceleration, angular pitch/roll acceleration, and jerk at the **future Kinova Gen3 manipulator mounting point** $r_{\text{mount}} = [0.1635,\; 0.0,\; 0.1198]^T\text{ m}$ (in `base_link` frame), producing a smooth low-pass vertical trajectory over 5–10 cm thresholds, oblique curbs, gravel, speed bumps, and asymmetric moguls.
+Unlike generic velocity-tracking controllers, Stage 1 trains a **91-point LiDAR elevation-scan** bare-robot locomotion policy explicitly minimizing 3-axis linear acceleration, angular pitch/roll acceleration, and jerk at the **future Kinova Gen3 manipulator mounting point** $r_{\text{mount}} = [0.1635,\; 0.0,\; 0.1198]^T\text{ m}$ (in `base_link` frame), producing a smooth low-pass vertical trajectory over 5–10 cm thresholds, oblique curbs, gravel, speed bumps, and asymmetric moguls.
 
 ---
+
+## Stage 1 V4 · 轮腿协同控制与背部稳定性
+
+[复现指南](b2w_v4/README.md) · [地形实测对比](b2w_v4/results/terrain.md) · [60 秒演示](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v4.0.0/B2W-V4-60s.mp4) · [完整视频](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v4.0.0/B2W-V4.mp4) · [ONNX 权重](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v4.0.0/ckpt_000400.onnx)
+
+V4 combines the 91-point driving policy with terrain-aware wheel alignment and a separate diagonal pivot gait. It passed all 16 MuJoCo scenarios under each of two conditions. With a 30% higher forward speed command, all 12 terrain runs passed. The mean of the per-run speeds rose from 0.621 to 0.802 m/s. Mean vertical acceleration RMS at the back mount rose from 0.234 to 0.292 m/s². The videos show real-time simulation and one unchanged 360° pivot. Hardware and payload tests remain open.
 
 ## 1. Official B2-W URDF & MJCF Physical Audit
 
@@ -38,6 +44,7 @@ Every asset in [`assets/`](assets/) is audited directly against official [`unitr
 - **Asymmetric World-Model, 91-Point Wheel-Aligned LiDAR Scan & Feedforward Step-Over**:
   - **13×7 Wheel-Aligned Elevation Grid (`TERRAIN_DIM = 91`)**: `x ∈ [-0.72, +1.30] m` (dense `12–14 cm` spacing in the front takeoff zone) × `y ∈ [-0.64, +0.64] m` with `y = ±0.24 m` aligned directly with B2-W wheel tracks, clipped to `±0.50 m`, `sigma_smooth = 0.95 m`.
   - **Agile Compliant Suspension & Feedforward 14 cm Step-Over (`obs_dim = 52`)**: Compliant PD (`Kp = 115, Kd = 3.0`), aligned stance (`thigh = 0.88, calf = -1.66`, `z_touch = 0.5847 m`, `z_stand = 0.55 m`, `z_reset = 0.595 m`), feedforward high-threshold lift guidance (`r_step_over` strictly 0 on 5–6 cm low thresholds, active on 12–15 cm steep thresholds > `R_wheel = 11.29 cm`), full L/R symmetry relaxation on split-level gravel, and 2-dim pivot-gated gait clock + wheelbase guard (`[0.54, 0.72] m`).
+  - **Wheelbase during threshold crossing**: The obstacle gate relaxes only the affected side. Compression by more than 6 cm and 12 cm below `--wb_min` adds two quadratic costs that remain active over obstacles. The V3.2 wheelbase trial used `--wb_min 0.54 --wb_max 0.72 --w_wheelbase -360 --w_pivot_pair 0` when fine-tuning V3.1. Check `min_wheelbase_m` across all five clips and `motion.all_wheels_past_last_edge` on both threshold lanes.
   - **Asymmetric Privileged Supervision**: `WorldModel(use_prev_action=True)` and `Critic` (with `gait_phase(2)`) receive clean ground-truth `relief_true` + 10-dim privileged physics context `ξ`; `Policy` receives degraded `scan_obs` simulated with per-episode `(xy_drift, yaw_drift, z_bias)`, low-rate ZOH update period (`12.5–50 Hz`), perception latency (`0–60 ms`), Gaussian height noise, outlier spikes, and random point/patch dropout.
   - **Dedicated Scan Encoder**: `Policy` compresses the 91-dim scan through a `RunningNorm` + LayerNorm/ELU `scan_enc` MLP (`91 → 256 → 128 → 64`) before fusing with the 8-frame proprioceptive history and 10-frame lookahead goal; exports cleanly to standalone ONNX (`obs_hist`, `goal`, `scan` → `action`).
 - **10-Dim Contact, Inertial & Actuator Domain Randomization (`XI_DIM = 10`)**:
@@ -57,6 +64,7 @@ Every asset in [`assets/`](assets/) is audited directly against official [`unitr
 
 ```text
 supermimic-b2w/
+├── b2w_v4/                 # V4 controller, scenarios, replay and measured results
 ├── assets/
 │   ├── b2w_urdf/               # Official-aligned b2w_description.urdf & b2w_primitive.urdf
 │   ├── b2w_mjcf/               # Official-aligned symmetric b2w.xml & b2w_primitive.xml
@@ -71,7 +79,7 @@ supermimic-b2w/
 │   ├── networks.py             # WorldModel, Policy(scan_enc + RunningNorm), Critic, load_warmstart
 │   ├── buffer.py               # GPU ReplayBuffer (privileged relief + degraded scan_obs) & RareWindowArchive
 │   ├── env.py                  # Isaac Lab 2.3 B2WSim (UrdfFileCfg, 10-dim DR, asymmetric LiDAR scan buffer)
-│   └── train.py                # SuperMimic Alg. A.1 training loop (default: 77-pt LiDAR Scan + DR)
+│   └── train.py                # SuperMimic Alg. A.1 training loop (default: 91-pt LiDAR Scan + DR)
 └── tools/
     ├── selftest_cpu.py         # Dual-mode CPU verifier (stdlib+NumPy locally; full PyTorch BPTT/ONNX on server)
     ├── calibrate.py            # Isaac Lab B2-W geometry, mass, standing height, hip sag & scan check
@@ -89,7 +97,7 @@ supermimic-b2w/
 ## 4. Remote Linux Server Quick Start
 
 Requires a split **two-venv** setup (zero external dependency on `robot_lab`):
-- **Isaac Lab venv (`env_isaaclab`)**: Python 3.11, PyTorch 2.7+cu128, **Isaac Sim 5.1 + Isaac Lab 2.3**, `onnx`, `trimesh`, `scipy`, `imageio[ffmpeg]` (used for training, `calibrate.py`, `eval_video.py`, `diag_sim2real.py`, `export_onnx.py`).
+- **Isaac Lab venv (`env_isaaclab`)**: Python 3.11, PyTorch 2.7+cu128, **Isaac Sim 5.1 + Isaac Lab 2.3**, `onnx`, `onnxruntime` (for export parity), `trimesh`, `scipy`, `imageio[ffmpeg]` (used for training, `calibrate.py`, `eval_video.py`, `diag_sim2real.py`, `export_onnx.py`).
 - **MuJoCo + ONNX Runtime venv (`venv_mujoco`)**: Python 3.11, `mujoco`, `onnxruntime`, `numpy`, `scipy`, `matplotlib`, `PIL`, `imageio[ffmpeg]` — **zero PyTorch / zero Isaac Sim** (used for `sim2sim_mujoco.py` and `compare_runs.py`; set `MUJOCO_GL=egl` for headless Linux rendering).
 
 [`tools/run_b2w_scan.sh`](tools/run_b2w_scan.sh) automatically detects both venvs (`ISAAC_PYTHON`, `MUJOCO_PYTHON`), configures `MUJOCO_GL=egl`, `OMNI_KIT_ACCEPT_EULA=YES`, and RTX 5090 Vulkan clamp env vars, and reuses locally cached B2-W URDF meshes if available:
@@ -117,6 +125,31 @@ python tools/calibrate.py --headless --num_envs 16
 #    ONNX export -> 14-cond MuJoCo Sim2Sim (MUJOCO_GL=egl) -> cross-engine compare
 bash tools/run_b2w_scan.sh
 ```
+
+### V3.4 wheel alignment
+
+Use the V3.3 commands below with both `--pivot_control --wheel_align` and a fresh output directory. The recommended simulation setup still uses the V3.2 wheelbase checkpoint at iteration 400. Both options default to off. In a custom loop use `OnnxPolicyRunner(path, wheel_align=True)`, call `reset()` between maneuvers, supply a current scan at every step, and use `start_pivot()` for an in-place turn.
+
+On flat ground the wrapper averages the original policy action with the action from a reflected observation, mapped back to the physical joints. It stores the applied action in the observation history. Each aligned step can require two policy evaluations. The wrapper reduces this blend during steering and on uneven scans. At 50 Hz, a sustained height change above 8 cm in the row or column medians releases alignment within 140 ms. Pivot control takes priority. The ONNX file alone does not include either wrapper.
+
+Each clip reports `wheel_alignment.front` and `wheel_alignment.rear` with mean and maximum absolute longitudinal mismatch in meters and the fraction within 2 cm. Use the flat forward/reverse clip to check alignment, including stops. On obstacles, check the final position of all four wheels and minimum wheelbase separately.
+
+The training option `--w_wheel_align` weights the sum of the front and rear squared offsets in body coordinates. It defaults to zero for existing recipes. The V3.4 trial used `--w_wheel_align -60 --w_wheelbase -360 --w_pivot_pair 0`. Uneven ground, turns and obstacles relax the alignment cost. The trial checkpoints did not meet the 2 cm target on their own.
+
+### V3.3 in-place turns with the V3.2 wheelbase checkpoint
+
+Both evaluators accept `--pivot_control` for the named in-place turn clips on `eval_b2w`. It is off by default. The Python wrapper mirrors positive turns into the policy's better-performing negative direction, corrects yaw and limits forward or backward correction to 0.075 m/s. The ONNX file alone contains only the policy. Simulation supplies yaw and planar position directly, even with realistic LiDAR enabled.
+
+```bash
+# From the project root, using the Isaac Lab environment for the first command
+model=logs/b2w_scan_v32_wheelbase/strong/ckpt_000400
+python tools/eval_video.py --headless --terrain eval_b2w --scan_mode realistic --seed 42 \
+  --ckpt "$model.pt" --video 0 --pivot_control --out_dir eval_v33_isaac
+../venv_mujoco/bin/python tools/sim2sim_mujoco.py --mode single --terrain eval_b2w --seed 0 \
+  --onnx "$model.onnx" --video 0 --pivot_control --out_dir eval_v33_mujoco
+```
+
+Add `--pivot_checks` with a separate output directory to replace the five main scenarios with −360°, +90° and +180° then −180° after a stop. Omit `--pivot_control` for a matched baseline. Compare `motion.heading_error_deg` and `motion.max_drift_m` against the original commands. For the reversal, also check `motion.before_reverse_error_deg` to verify the first half. In a custom ONNX loop, call `runner.start_pivot()` after reset, supply `heading`, `xy` and `phase_commands` at each step, and call `runner.reset()` before a new maneuver.
 
 ### Individual Evaluation, Export, MuJoCo Sim2Sim & Comparison Commands
 
@@ -159,8 +192,11 @@ from tools.sim2sim_mujoco import OnnxPolicyRunner
 
 runner = OnnxPolicyRunner("ckpt_007000.onnx")  # loads matching .json (scan grid, spec, default_q)
 runner.reset()
-# Each 50 Hz tick: scan is (77,) heading-frame elevation relative to ground under base (from local elevation map)
-action, q_leg_tgt, v_wheel_tgt = runner.infer(q_leg, qd_leg, qd_wheel, w_b, g_b, goal, scan=scan)
+# Each 50 Hz tick: scan is (91,) heading-frame elevation relative to ground under base (from local elevation map)
+# phase_commands contains the current and next command. The goal starts at the next frame.
+action, q_leg_tgt, v_wheel_tgt = runner.infer(
+    q_leg, qd_leg, qd_wheel, w_b, g_b, goal, scan=scan, phase_commands=phase_commands
+)
 ```
 
 ---

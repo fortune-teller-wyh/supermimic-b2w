@@ -1,0 +1,6 @@
+numpy==2.4.6
+scipy==1.17.1
+mujoco==4.1.0
+onnxruntime==1.32.0
+matplotlib==3.11.2
+Pillow==13.0.0

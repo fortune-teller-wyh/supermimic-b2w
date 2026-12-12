@@ -149,10 +149,12 @@ parser.add_argument("--w_leg_pos", type=float, default=-0.30)
 parser.add_argument("--w_leg_sym", type=float, default=-0.50)
 parser.add_argument("--w_hip_pos", type=float, default=-8.00)
 parser.add_argument("--w_hip_vel", type=float, default=-0.08)
+parser.add_argument("--w_wheel_align", type=float, default=0.0)
 parser.add_argument("--w_wheelbase", type=float, default=-120.0)
 parser.add_argument("--wb_min", type=float, default=0.54)
 parser.add_argument("--wb_max", type=float, default=0.72)
 parser.add_argument("--w_pivot_step", type=float, default=4.5)
+parser.add_argument("--w_pivot_pair", type=float, default=0.0)
 parser.add_argument("--w_pivot_step_sq", type=float, default=-4.5)
 parser.add_argument("--w_step_over", type=float, default=2.5)
 parser.add_argument("--w_action_rate", type=float, default=-0.045)
@@ -308,9 +310,11 @@ def main() -> None:
         w_hip_pos=args.w_hip_pos,
         w_hip_vel=args.w_hip_vel,
         w_wheelbase=args.w_wheelbase,
+        w_wheel_align=args.w_wheel_align,
         wb_min=args.wb_min,
         wb_max=args.wb_max,
         w_pivot_step=args.w_pivot_step,
+        w_pivot_pair=args.w_pivot_pair,
         w_pivot_step_sq=args.w_pivot_step_sq,
         w_step_over=args.w_step_over,
         w_action_rate=args.w_action_rate,
@@ -605,7 +609,7 @@ def main() -> None:
         phi = s["phi"]
         a_prev = s["a_prev"]
         a_prev2_0 = s["a_prev2"]
-        a_back_0 = s["a_back"]
+        a_back_0 = s["a_back_prev"]
         B = s["s"].shape[0]
 
         q_b = torch.empty(B, spec.nq, device=dev).uniform_(-args.q_bias_max, args.q_bias_max) if (dr_on and args.q_bias_max > 0.0) else None

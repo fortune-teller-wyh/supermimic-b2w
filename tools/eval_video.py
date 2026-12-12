@@ -14,6 +14,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
+from tools.motion_metrics import motion_metrics, wheel_alignment  # noqa: E402
+from tools.pivot_control import PIVOTS, PivotControl, WheelAlignment, pivot_checks  # noqa: E402
 from isaaclab.app import AppLauncher  # noqa: E402
 
 parser = argparse.ArgumentParser(description="Evaluate Unitree B2-W SuperMimic policy & record headless MP4")
@@ -38,11 +40,17 @@ parser.add_argument("--scan_mode", type=str, default="realistic", choices=["clea
 parser.add_argument("--prefer_primitive", type=int, default=0, choices=[0, 1])
 parser.add_argument("--label", type=str, default=None, help="Custom HUD label (e.g. 'B2-W Scan V1')")
 parser.add_argument("--seed", type=int, default=42)
+parser.add_argument("--wheel_align", action="store_true", help="Blend mirrored actions on flat straight travel")
+parser.add_argument("--pivot_control", action="store_true", help="Use pose feedback and symmetry on in-place pivots")
+parser.add_argument("--pivot_checks", action="store_true", help="Run reverse, 90-degree and stop/reverse checks")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 
 if args.ckpt is None and not args.baseline_openloop:
     parser.error("Provide --ckpt <path> or --baseline_openloop")
+
+if (args.pivot_control or args.pivot_checks) and (args.terrain != "eval_b2w" or args.baseline_openloop):
+    parser.error("Pivot options require a policy checkpoint and --terrain eval_b2w")
 
 app_launcher = AppLauncher(args)
 simulation_app = app_launcher.app
@@ -73,12 +81,13 @@ from supermimic_b2w.spec import (  # noqa: E402
     KP_CALF,
     KP_HIP,
     KP_THIGH,
+    PIVOT_STEP_FREQ,
     WHEEL_VEL_LIMIT,
     Z_RESET_DEFAULT,
     Z_STAND_DEFAULT,
     build_spec,
 )
-from supermimic_b2w.terrain import TERRAIN_DIM, build_terrain  # noqa: E402
+from supermimic_b2w.terrain import SCAN_Y_OFFSETS, TERRAIN_DIM, build_terrain  # noqa: E402
 
 
 def _t(v):
@@ -284,6 +293,7 @@ def main() -> None:
         kd_calf=kd_calf,
         use_armature=use_armature,
         prefer_primitive=bool(args.prefer_primitive),
+        wheel_contacts=args.terrain == "eval_b2w",
     )
 
     lim = _t(robot.data.joint_pos_limits)
@@ -302,7 +312,10 @@ def main() -> None:
         kd_calf=kd_calf,
     )
 
-    if args.terrain == "eval_b2w":
+    if args.pivot_checks:
+        names, clips = zip(*pivot_checks(z_stand, CONTROL_DT))
+        cmd = CommandLib._from_np_suite(list(clips), list(names), device=dev, dt=CONTROL_DT)
+    elif args.terrain == "eval_b2w":
         cmd = CommandLib.eval_suite_b2w(device=dev, z_stand=z_stand)
     elif args.terrain == "playground_diversity":
         cmd = CommandLib.eval_suite_playground(device=dev, z_stand=z_stand)
@@ -372,6 +385,8 @@ def main() -> None:
         print("[eval] running B2-W rigid-leg open-loop differential-drive baseline", flush=True)
 
     wheel_names = [spec.joint_names[i] for i in spec.wheel_idx]
+    if args.wheel_align and (pi is None or scan_dim == 0):
+        parser.error("--wheel_align requires a scan policy")
     wheel_side = torch.tensor([1.0 if ("FL_" in n or "RL_" in n) else -1.0 for n in wheel_names], device=dev)
     r_mount_b = torch.tensor(spec.back_offset, dtype=torch.float32, device=dev)
     mount_z_off = float(spec.back_offset[2])
@@ -388,12 +403,30 @@ def main() -> None:
     env_id0 = torch.tensor([0], dtype=torch.long, device=dev)
     lane_map = {name: xy for name, xy in (terrain.eval_lanes if terrain is not None else [])}
 
+    triplets = torch.tensor(spec.leg_triplets, device=dev)
+    if args.pivot_checks:
+        lane_map.update({name: lane_map["pivot_360"] for name in cmd.names})
+    if any(name in PIVOTS for name in cmd.names):
+        sensor = scene["wheel_contacts"]
+        wheel_ids = [sensor.body_names.index(f"{leg}_foot") for leg in ("FL", "FR", "RL", "RR")]
+    follow_alpha = 1.0 - math.exp(-CONTROL_DT / 0.18)
     for c_idx, cname in enumerate(cmd.names):
+        cam_x, cam_y = lane_map.get(cname, (0.0, 0.0))
+        cam_z = z_stand
         start_f = int(cmd.clip_start[c_idx])
         length = int(cmd.clip_len[c_idx]) - 1
         reset_xy = torch.tensor([lane_map[cname]], dtype=torch.float32, device=dev) if cname in lane_map else None
         env.reset(env_id0, frames=torch.tensor([start_f], dtype=torch.long, device=dev), reset_xy=reset_xy)
         obs_hist = None
+        pivot = None
+        alignment = None
+        if args.pivot_control and cname in PIVOTS:
+            pivot = PivotControl([spec.joint_names[i] for i in spec.leg_idx], wheel_names,
+                                 len(SCAN_Y_OFFSETS), CONTROL_DT, PIVOT_STEP_FREQ)
+        elif args.wheel_align:
+            alignment = WheelAlignment([spec.joint_names[i] for i in spec.leg_idx], wheel_names, len(SCAN_Y_OFFSETS))
+        poses, wheelbases, wheel_xyz, clearances, margins, contacts = [], [], [], [], [], []
+        body_x = []
         kf_step = _keyframe_step_for(cname, length)
 
         vx_list, vx_cmd_list, wz_list, wz_cmd_list = [], [], [], []
@@ -407,7 +440,8 @@ def main() -> None:
         wheel_sat_steps = 0
         failed = False
 
-        if rec is not None and c_idx == 0:
+        if rec is not None:
+            rec.set_pose((cam_x + 2.4, cam_y - 2.5, cam_z + 0.85), (cam_x, cam_y, cam_z + 0.08))
             for _ in range(3):
                 rec.grab()
 
@@ -416,7 +450,16 @@ def main() -> None:
             f = env.f
             cur_cmd = cmd.cmd_at(f)
             if pi is not None:
-                o = mdp.obs(S, env.a_prev, gait_phase=env.gait_phase())
+                goal = cmd.goal(f, K)
+                if pivot is not None:
+                    yaw = math.atan2(float(S[1][0, 1, 0]), float(S[1][0, 0, 0]))
+                    corrected, phase = pivot.update(yaw, float(cur_cmd[0, 2]), goal.cpu().numpy().reshape(K, 4),
+                                                    S[0][0, :2].tolist())
+                    goal = torch.as_tensor(corrected, device=dev).reshape(1, -1)
+                    gait = goal.new_tensor([phase])
+                else:
+                    gait = env.gait_phase()
+                o = mdp.obs(S, env.a_prev, gait_phase=gait)
                 if o.shape[-1] > pi_obs_dim:
                     o = o[..., :pi_obs_dim]
                 if obs_hist is None:
@@ -427,7 +470,16 @@ def main() -> None:
                 if scan_dim > 0:
                     scan = env.get_policy_scan(S=S, advance=True) if terrain is not None else torch.zeros(1, scan_dim, device=dev)
                 with torch.no_grad():
-                    a = pi(obs_hist, cmd.goal(f, K), scan=scan)
+                    if pivot is None:
+                        a = pi(obs_hist, goal, scan=scan)
+                        if alignment is not None:
+                            weight = alignment.weight(scan.cpu().numpy(), goal.cpu().numpy())
+                            if weight > 0:
+                                h, g, z = alignment.inputs(obs_hist, goal, scan)
+                                a = a + weight * (alignment.action(pi(h, g, scan=z)) - a)
+                    else:
+                        h_pi, g_pi, scan_pi = pivot.inputs(obs_hist, goal, scan)
+                        a = pivot.action(pi(h_pi, g_pi, scan=scan_pi))
             else:
                 a = torch.zeros(1, spec.na, device=dev)
                 vx_c = float(cur_cmd[0, 0])
@@ -465,16 +517,23 @@ def main() -> None:
             wlift_cm = 100.0 * float(out["terms"]["wheel_lift_m"][0])
             wlift_max_cm = 100.0 * float(out["terms"].get("wheel_lift_max_m", out["terms"]["wheel_lift_m"])[0])
             da2_v = float(out["terms"]["da2_norm"][0]) if "da2_norm" in out["terms"] else 0.0
-            if "min_wheelbase_m" in out["terms"]:
-                min_wb_m = min(min_wb_m, float(out["terms"]["min_wheelbase_m"][0]))
-            else:
-                wb_l, wb_r = mdp.wheelbase_lr(q1)
-                min_wb_m = min(min_wb_m, float(torch.minimum(wb_l, wb_r)[0]))
-            if "max_wheelbase_m" in out["terms"]:
-                max_wb_m = max(max_wb_m, float(out["terms"]["max_wheelbase_m"][0]))
-            else:
-                wb_l, wb_r = mdp.wheelbase_lr(q1)
-                max_wb_m = max(max_wb_m, float(torch.maximum(wb_l, wb_r)[0]))
+            if step_i == 0:
+                poses.append((float(S[0][0, 0]), float(S[0][0, 1]), math.atan2(float(S[1][0, 1, 0]), float(S[1][0, 0, 0]))))
+            poses.append((float(p1[0, 0]), float(p1[0, 1]), math.atan2(float(fy), float(fx))))
+            x = mdp.wheel_body_positions(q1)[0, :, 0].cpu().numpy()
+            body_x.append(x)
+            wheelbases.append(x[:2] - x[2:])
+            min_wb_m = min(min_wb_m, *wheelbases[-1])
+            max_wb_m = max(max_wb_m, *wheelbases[-1])
+            margin = torch.minimum(q1[0] - mdp.q_lo_t, mdp.q_hi_t - q1[0])
+            margins.append(margin[triplets].reshape(2, 2, 3).amin(dim=(0, 2)).cpu().numpy())
+            xyz, radius = mdp.wheel_geometry(p1, R1, q1)
+            wheel_xyz.append(xyz[0].cpu().numpy())
+            if cname in PIVOTS:
+                ground = terrain.height(xyz[..., :2])
+                clearances.append(((xyz[..., 2] - radius - ground).clamp_min(0)[0] * 100).cpu().numpy())
+                forces = sensor.data.net_forces_w[0, wheel_ids]
+                contacts.append((forces.norm(dim=-1) > 1.0).cpu().numpy())
             final_x_m = float(p1[0, 0])
             if abs(float(next_cmd[0, 0])) <= 0.15 and abs(float(next_cmd[0, 2])) >= 0.25:
                 piv_lift_list.append(wlift_max_cm)
@@ -506,11 +565,17 @@ def main() -> None:
             if bool(out["term"][0]):
                 failed = True
 
+            # Follow at control rate, keeping the camera level over short obstacles.
+            if rec is not None and cname not in PIVOTS:
+                cam_x += follow_alpha * (final_x_m - cam_x)
+                cam_y += follow_alpha * (float(p1[0, 1]) - cam_y)
+                if args.terrain == "playground_diversity":
+                    cam_z += follow_alpha * (h_sm + z_stand - cam_z)
+
             want_video = rec is not None and (step_i % stride == 0)
             want_kf = rec is not None and (step_i == kf_step)
             if want_video or want_kf:
-                px, py, pz = float(p1[0, 0]), float(p1[0, 1]), float(p1[0, 2])
-                rec.set_pose((px + 2.4, py - 2.5, max(h_g + 1.15, pz + 0.85)), (px, py, pz + 0.08))
+                rec.set_pose((cam_x + 2.4, cam_y - 2.5, cam_z + 0.85), (cam_x, cam_y, cam_z + 0.08))
                 fr = rec.grab()
                 if fr is not None:
                     default_tag = (
@@ -574,6 +639,9 @@ def main() -> None:
         high_thresh_lift_max_cm = float(np.max(wlift_max_list)) if wlift_max_list else 0.0
 
         metrics = {
+            "wheel_alignment": wheel_alignment(body_x),
+            "motion": motion_metrics(cname, CONTROL_DT, poses, wzc_arr, ab_arr[:, 2],
+                                     wheelbases, wheel_xyz, clearances, margins, contacts),
             "vx_rmse": float(np.sqrt(np.mean((vx_arr - vxc_arr) ** 2))),
             "vx_std": vx_std,
             "vx_drop_max": vx_drop_max,
@@ -662,6 +730,9 @@ def main() -> None:
         "terrain": args.terrain,
         "terrain_scale": args.terrain_scale,
         "scan_mode": args.scan_mode,
+        "wheel_align": args.wheel_align,
+        "pivot_control": args.pivot_control,
+        "pivot_checks": args.pivot_checks,
         "scan_dim": scan_dim,
         "label": args.label,
     }

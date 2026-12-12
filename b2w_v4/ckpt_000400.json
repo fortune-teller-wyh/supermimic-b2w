@@ -1,0 +1,329 @@
+{
+  "robot": "unitree_b2w",
+  "source_ckpt": "logs/b2w_scan_v32_wheelbase/strong/ckpt_000400.pt",
+  "iteration": 400,
+  "obs_dim": 52,
+  "obs_layout": [
+    "q_leg_rel(12)",
+    "qd_leg(12)",
+    "qd_wheel(4)",
+    "w_b(3)",
+    "g_b(3)",
+    "a_prev(16)",
+    "gait_phase(2)"
+  ],
+  "pivot_step_freq": 1.6,
+  "pivot_step_height": 0.055,
+  "goal_dim": 40,
+  "goal_frames": 10,
+  "cmd_dim": 4,
+  "cmd_layout": [
+    "vx_cmd",
+    "vy_cmd",
+    "wz_cmd",
+    "h_cmd"
+  ],
+  "hist": 8,
+  "z_dim": 32,
+  "enc_hidden": [
+    512,
+    256
+  ],
+  "dec_hidden": [
+    1024,
+    512,
+    256
+  ],
+  "scan_dim": 91,
+  "scan_x_offsets": [
+    -0.72,
+    -0.48,
+    -0.3,
+    -0.12,
+    0.04,
+    0.18,
+    0.3,
+    0.42,
+    0.54,
+    0.68,
+    0.84,
+    1.04,
+    1.3
+  ],
+  "scan_y_offsets": [
+    -0.64,
+    -0.44,
+    -0.24,
+    0.0,
+    0.24,
+    0.44,
+    0.64
+  ],
+  "scan_clip": 0.5,
+  "scan_z_dim": 64,
+  "scan_hidden": [
+    256,
+    128
+  ],
+  "act_dim": 16,
+  "z_stand": 0.55,
+  "z_reset": 0.595,
+  "use_armature": true,
+  "default_q": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.8799999952316284,
+    0.8799999952316284,
+    0.8799999952316284,
+    0.8799999952316284,
+    -1.659999966621399,
+    -1.659999966621399,
+    -1.659999966621399,
+    -1.659999966621399,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "spec": {
+    "robot": "unitree_b2w",
+    "joint_names": [
+      "FL_hip_joint",
+      "FR_hip_joint",
+      "RL_hip_joint",
+      "RR_hip_joint",
+      "FL_thigh_joint",
+      "FR_thigh_joint",
+      "RL_thigh_joint",
+      "RR_thigh_joint",
+      "FL_calf_joint",
+      "FR_calf_joint",
+      "RL_calf_joint",
+      "RR_calf_joint",
+      "FL_foot_joint",
+      "FR_foot_joint",
+      "RL_foot_joint",
+      "RR_foot_joint"
+    ],
+    "leg_idx": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "wheel_idx": [
+      12,
+      13,
+      14,
+      15
+    ],
+    "q_idx": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "qd_idx": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "leg_action_scales": [
+      0.12,
+      0.12,
+      0.12,
+      0.12,
+      0.38,
+      0.38,
+      0.38,
+      0.38,
+      0.38,
+      0.38,
+      0.38,
+      0.38
+    ],
+    "hip_local_idx": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "thigh_local_idx": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "calf_local_idx": [
+      8,
+      9,
+      10,
+      11
+    ],
+    "leg_triplets": [
+      [
+        0,
+        4,
+        8
+      ],
+      [
+        1,
+        5,
+        9
+      ],
+      [
+        2,
+        6,
+        10
+      ],
+      [
+        3,
+        7,
+        11
+      ]
+    ],
+    "leg_kp": [
+      180.0,
+      180.0,
+      180.0,
+      180.0,
+      115.0,
+      115.0,
+      115.0,
+      115.0,
+      115.0,
+      115.0,
+      115.0,
+      115.0
+    ],
+    "leg_kd": [
+      4.5,
+      4.5,
+      4.5,
+      4.5,
+      3.0,
+      3.0,
+      3.0,
+      3.0,
+      3.0,
+      3.0,
+      3.0,
+      3.0
+    ],
+    "leg_effort_limit": [
+      200.0,
+      200.0,
+      200.0,
+      200.0,
+      200.0,
+      200.0,
+      200.0,
+      200.0,
+      320.0,
+      320.0,
+      320.0,
+      320.0
+    ],
+    "leg_vel_limit": [
+      23.0,
+      23.0,
+      23.0,
+      23.0,
+      23.0,
+      23.0,
+      23.0,
+      23.0,
+      14.0,
+      14.0,
+      14.0,
+      14.0
+    ],
+    "back_offset": [
+      0.1635,
+      0.0,
+      0.1198
+    ],
+    "sensor_extrinsics": {
+      "lidar": [
+        0.34218,
+        0.0,
+        0.17851
+      ],
+      "front_depth_cam": [
+        0.42161,
+        0.025,
+        0.061851
+      ],
+      "rear_depth_cam": [
+        -0.42244,
+        -0.025,
+        0.038026
+      ],
+      "imu": [
+        0.0,
+        -0.02341,
+        0.04927
+      ],
+      "arm_mount": [
+        0.1635,
+        0.0,
+        0.1198
+      ]
+    },
+    "z_stand_default": 0.55,
+    "z_reset_default": 0.595,
+    "pivot_step_freq": 1.6,
+    "pivot_step_height": 0.055,
+    "wheel_radius": 0.1129,
+    "wheel_half_width": 0.025,
+    "sim_dt": 0.005,
+    "decimation": 4,
+    "control_dt": 0.02,
+    "action_scale_wheel": 12.0,
+    "kd_wheel": 1.0,
+    "effort_limit_wheel": 20.0,
+    "wheel_vel_limit": 50.0,
+    "action_clip": 3.0,
+    "joint_friction": {
+      "leg": 0.02,
+      "wheel": 0.01
+    },
+    "armature": {
+      "hip": 0.0,
+      "thigh": 0.0,
+      "calf": 0.0,
+      "wheel": 0.0
+    }
+  }
+}

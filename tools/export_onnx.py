@@ -133,13 +133,14 @@ def export_checkpoint(ckpt_path: str, out_onnx: str | None = None, opset: int = 
     os.makedirs(os.path.dirname(os.path.abspath(out_onnx)), exist_ok=True)
 
     torch.manual_seed(0)
-    obs_dummy = torch.randn(1, Hh, obs_dim) * 0.25
-    goal_dummy = torch.randn(1, goal_dim) * 0.25
+    batch = 8
+    obs_dummy = torch.randn(batch, Hh, obs_dim) * 0.25
+    goal_dummy = torch.randn(batch, goal_dim) * 0.25
     wrapper = _ExportWrapper(pi, action_clip=action_clip)
     wrapper.eval()
 
     if scan_dim > 0:
-        scan_dummy = torch.randn(1, scan_dim) * 0.05
+        scan_dummy = torch.randn(batch, scan_dim) * 0.05
         inputs = (obs_dummy, goal_dummy, scan_dummy)
         input_names = ["obs_hist", "goal", "scan"]
         dynamic_axes = {
@@ -224,7 +225,8 @@ def export_checkpoint(ckpt_path: str, out_onnx: str | None = None, opset: int = 
             pt_out = wrapper(*inputs).numpy()
         diff = float(abs(ort_out - pt_out).max())
         print(f"[export] ONNXRuntime parity max_diff = {diff:.2e}", flush=True)
-        assert diff < 1e-4, f"ONNX parity mismatch: {diff}"
+        if not diff < 1e-4:
+            raise ValueError(f"ONNX parity mismatch: {diff}")
     except ImportError:
         print("[export] onnxruntime not installed; skipped runtime parity check.", flush=True)
 

@@ -39,6 +39,7 @@ class ReplayBuffer:
             "a": (act_dim, f),
             "a_prev": (act_dim, f),
             "a_prev2": (act_dim, f),
+            "a_back_prev": (3, f),
             "a_back": (3, f),
             "xi": (xi_dim, f),
             "r": ((), f),
@@ -102,7 +103,7 @@ class ReplayBuffer:
         hrows = self._row(age.unsqueeze(-1) - back)
         henv = env.unsqueeze(-1).expand_as(hrows)
 
-        start_keys = ["s", "a_prev", "a_prev2", "a_back", "xi", "f", "phi"]
+        start_keys = ["s", "a_prev", "a_prev2", "a_back_prev", "xi", "f", "phi"]
         hist_keys = ["s", "a_prev", "f", "phi"]
         if self.terrain_dim > 0:
             start_keys.append("relief")

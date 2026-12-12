@@ -580,8 +580,10 @@ def test_cross_module_parity() -> None:
     runner_stub._expects_scan = False
     runner_stub.obs_hist = np.zeros((1, 8, 52), dtype=np.float32)
     runner_stub.a_prev = np.zeros(16, dtype=np.float32)
-    runner_stub.phi = 0.0
-    runner_stub._initialized = False
+    runner_stub.pivot = object()
+    runner_stub.alignment = None
+    runner_stub.reset()
+    assert runner_stub.pivot is None
 
     class _DummySess:
         def run(self, _out, feed):
@@ -745,6 +747,100 @@ def test_git_no_large_meshes() -> None:
     large = [f for f in tracked if (REPO / f).is_file() and (REPO / f).stat().st_size > 2 * 1024 * 1024]
     assert not large, f"Files > 2 MiB tracked by git: {large}"
     print(f"[PASS] git_no_large_meshes ({len(tracked)} tracked files, 0 forbidden binaries)")
+
+
+def test_pivot_control() -> None:
+    from tools.pivot_control import PivotControl, pivot_checks
+
+    legs = [f"{leg}_{joint}_joint" for joint in ("hip", "thigh", "calf") for leg in ("FL", "FR", "RL", "RR")]
+    wheels = [f"{leg}_foot_joint" for leg in ("FL", "FR", "RL", "RR")]
+    ctrl = PivotControl(legs, wheels, 7, 0.02, 1.6)
+    goal = np.tile([0.0, 0.0, 0.75, 0.55], (10, 1)).astype(np.float32)
+    ctrl.update(math.pi - 0.01, 0.0, goal, (1.0, 2.0))
+    corrected, _ = ctrl.update(-math.pi + 0.01, 0.75, goal, (1.1, 2.0))
+    assert abs(corrected[0, 2] - 0.7425) < 1e-5 and ctrl.mirrored
+    assert np.allclose(corrected[:, 0], 0.075)
+    assert np.all(goal[:, 2] == 0.75) and np.all(goal[:, 0] == 0.0)
+    hist = np.arange(8 * 52, dtype=np.float32).reshape(1, 8, 52)
+    scan = np.arange(91, dtype=np.float32)[None, :]
+    h, g, z = ctrl.inputs(hist, goal, scan)
+    np.testing.assert_array_equal(h[0, 0, [0, 4, 24, 28, 29, 30, 32, 34, 50]], [-1, 5, 25, -28, 29, -30, -32, -35, 50])
+    assert z[0, 0] == 6 and z[0, 7] == 13 and g[0, 2] == -0.75
+    for actual, original in zip(ctrl.inputs(h, g, z), (hist, goal, scan)):
+        np.testing.assert_array_equal(actual, original)
+    a = hist[0, 0, 34:50]
+    np.testing.assert_array_equal(ctrl.action(ctrl.action(a)), a)
+    if HAS_TORCH:
+        args = (torch.from_numpy(hist), torch.from_numpy(goal), torch.from_numpy(scan))
+        for transformed, expected in zip(ctrl.inputs(*args), (h, g, z)):
+            np.testing.assert_array_equal(transformed.numpy(), expected)
+        np.testing.assert_array_equal(ctrl.action(torch.from_numpy(a)).numpy(), ctrl.action(a))
+    np.testing.assert_array_equal(hist.ravel(), np.arange(hist.size))
+    reverse = goal.copy()
+    reverse[:, 2] *= -1
+    corrected, _ = ctrl.update(math.pi / 2, -0.75, reverse, (1.0, 2.04))
+    assert np.allclose(corrected[:, 0], -0.04) and np.allclose(corrected[:, 2], -0.50)
+    corrected, _ = ctrl.update(math.pi / 2, 0.75, goal, (1.0, 2.0))
+    assert np.allclose(corrected[:, 2], 0.95)
+    ctrl.update(math.pi / 2, -0.75, reverse, (1.0, 2.0))
+    assert not ctrl.mirrored and ctrl.inputs(hist, goal, scan)[0] is hist
+    from tools.pivot_control import WheelAlignment
+    align = WheelAlignment(legs, wheels, 7)
+    flat = np.zeros((1, 91), dtype=np.float32)
+    straight = goal.copy()
+    straight[:, 2] = 0
+    assert align.weight(flat, straight) == 0.5
+    curb = flat.copy()
+    curb[:, 28:35] = 0.05
+    assert 0.0 < align.weight(curb, straight) < 0.5
+    for _ in range(15):
+        assert align.weight(curb, straight) >= 0
+    assert align.weight(curb, straight) == 0
+    assert 0 < align.weight(flat, straight) < 0.5
+    align.reset()
+    assert align.weight(flat, goal) == 0.0
+    align.reset()
+    assert align.weight(flat, straight) == 0.5
+    for _ in range(7):
+        high_weight = align.weight(2 * curb, straight)
+    assert high_weight == 0.0  # Release within 140 ms on a high step.
+    checks = dict(pivot_checks(0.55, 0.02))
+    assert abs(np.rad2deg(checks["pivot_reverse"][:, 2].sum() * 0.02) + 360) < 0.2
+    assert abs(checks["pivot_switch"][:, 2].sum()) < 1e-4
+    print("[PASS] pivot_control")
+
+
+def test_motion_metrics() -> None:
+    from tools.motion_metrics import motion_metrics, wheel_alignment
+
+    dx = wheel_alignment([[0.3, 0.2, -0.3, -0.31], [0.2, 0.3, -0.3, -0.33]])
+    assert abs(dx["front"]["mean_abs_m"] - 0.1) < 1e-6
+    assert abs(dx["rear"]["max_abs_m"] - 0.03) < 1e-6 and dx["rear"]["within_2cm_frac"] == 0.5
+
+    n = 100
+    poses = np.zeros((n + 1, 3))
+    poses[:, 2] = np.angle(np.exp(1j * np.linspace(0, 2 * np.pi, n + 1)))
+    poses[20, :2] = [0.3, 0.4]
+    wb = np.full((n, 2), 0.6)
+    wb[19:24, 0] = 0.4
+    wheels = np.full((n, 4, 3), 5.4)
+    az = np.ones(n)
+    az[24] = -3.0
+    args = (0.02, poses, np.full(n, np.pi), az, wb, wheels, np.zeros((n, 4)),
+            np.ones((n, 2)), np.tile([True, False, False, True], (n, 1)))
+    m = motion_metrics("pivot_360", *args)
+    assert abs(m["heading_deg"] - 360.0) < 1e-6 and m["heading_error_deg"] < 1e-6
+    assert m["max_drift_m"] == 0.5 and m["diagonal_support_frac"] == 1.0
+    assert m["left"]["below_054_s"] == 0.1 and m["right"]["below_054_s"] == 0
+    assert m["startup_az_peak"] == 3.0 and m["steady_az_peak"] == 1.0
+    rates = np.r_[np.full(40, np.pi), np.zeros(10), np.full(40, -np.pi), np.zeros(10)]
+    stopped = motion_metrics("pivot_switch", 0.02, np.zeros_like(poses), rates, *args[3:])
+    assert stopped["heading_error_deg"] < 1e-6 and stopped["last_second_yaw_range_deg"] == 0.0
+    assert abs(stopped["before_reverse_error_deg"] - 144.0) < 1e-6
+    assert motion_metrics("high_threshold", *args)["all_wheels_past_last_edge"]
+    wheels[-1, 3, 0] = 5.2
+    assert not motion_metrics("high_threshold", *args)["all_wheels_past_last_edge"]
+    print("[PASS] motion_metrics")
 
 
 def test_mujoco_optional_smoke() -> None:
@@ -925,6 +1021,43 @@ def test_spec_and_wheel_fk() -> None:
     r_scis, _, t_scis = mdp.reward(S_base, (S_base[0], R_id, z3, z3, q_scis, qd0), f0, a0, a0, terms=True)
     assert float(t_sym["leg_sym_rms"]) < 1e-5 and float(t_scis["leg_sym_rms"]) > 0.15
     assert float(r_scis) < float(r_sym) - 1e-3
+    # A diagonal is only as good as its worse wheel. Check both swing phases and the off gate.
+    pivot_cmd = CommandLib.eval_suite_b2w(device="cpu")
+    pivot = MDP(spec, pivot_cmd, default_q=default_q,
+                cfg=RewardCfg(w_pivot_step=0.0, w_pivot_step_sq=0.0, w_pivot_pair=-2.0))
+    turn = pivot_cmd.clip_start[-1:] + 100
+
+    # Shifting both right wheels together preserves wheelbase but must cost alignment on flat ground.
+    align = MDP(spec, pivot_cmd, default_q=default_q, cfg=RewardCfg(w_wheel_align=-60.0))
+    q_shift = q_def.clone()
+    q_shift[0, align._fk_thigh[1::2]] += 0.20
+    q_shift.requires_grad_()
+    left, right = align.wheelbase_lr(q_shift)
+    torch.testing.assert_close(left, right)
+
+    def alignment(q, frame):
+        state = (p_touch, R_id, z3, z3, q, qd0)
+        return align.reward(state, state, frame, a0, a0, terms=True)[2]["wheel_align_pen"]
+
+    assert alignment(q_def, f0).item() == 0.0 and alignment(q_shift, turn).item() == 0.0
+    dx = align.wheel_body_positions(q_shift)[0, 0, 0] - align.wheel_body_positions(q_shift)[0, 1, 0]
+    cost = alignment(q_shift, f0)
+    torch.testing.assert_close(cost[0], -60.0 * align.dt * 2.0 * dx.square())
+    assert cost.item() < 0.0
+    grad = torch.autograd.grad(cost.sum(), q_shift)[0]
+    assert (grad[0, align._fk_thigh[1::2]] < 0).all() and (grad[0, align._fk_thigh[::2]] > 0).all()
+
+    def pair_reward(lift, phase, frame=turn):
+        q = q_def.clone()
+        q[0, lift] -= 0.20
+        state = (p_touch, R_id, z3, z3, q, qd0)
+        _, _, terms = pivot.reward(state, state, frame, a0, a0, phi=torch.tensor([phase]), terms=True)
+        return float(terms["pivot_step"])
+
+    for phase, swing, support in [(math.pi / 2, [8, 11], 9), (-math.pi / 2, [9, 10], 8)]:
+        assert pair_reward(swing, phase) > pair_reward(swing[:1], phase)
+        assert pair_reward(swing, phase) > pair_reward(swing + [support], phase)
+        assert pair_reward(swing, phase, f0) == 0.0
     print(f"[PASS] spec_and_wheel_fk (z_touch={z_touch_exact:.4f} m, bottom_err={float(bottoms.abs().max()):.2e} m)")
 
 
@@ -1111,6 +1244,50 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
     r_tuck.sum().backward()
     assert q_tuck.grad is not None and float(q_tuck.grad.norm()) > 1e-3
 
+    # Only the side approaching an obstacle may relax its ordinary wheelbase cost.
+    from unittest.mock import patch
+
+    def wheelbase_cost(q_leg, gates):
+        state = (p[:1], R[:1], v[:1], w[:1], q_leg, qd[:1])
+        gate = torch.tensor([gates], dtype=q_leg.dtype)
+        with patch.object(mdp, "compute_high_obs_gate", return_value=(gate * 0.14, gate)):
+            _, _, terms = mdp.reward(state, state, torch.zeros(1, dtype=torch.long),
+                                     torch.zeros(1, 16), torch.zeros(1, 16), terms=True)
+        return terms["wheelbase_pen"] / (mdp.dt * mdp.cfg.w_wheelbase)
+
+    left = q_tuck.clone()
+    left[:, mdp._fk_thigh[0]] += 0.32
+    left_wb = mdp.wheelbase_lr(left)[0]
+    assert 0.48 < left_wb.item() < 0.54
+    ordinary = (mdp.cfg.wb_min - left_wb).square()
+    for gate in ([0, 1, 0, 0], [0, 0, 0, 1]):
+        torch.testing.assert_close(wheelbase_cost(left, gate), ordinary)
+    for gate in ([1, 0, 0, 0], [0, 0, 1, 0]):
+        torch.testing.assert_close(wheelbase_cost(left, gate), 0.15 * ordinary)
+    assert wheelbase_cost(q_tuck, [1, 1, 1, 1]).item() == 0.0
+    # Both deeper tiers must stay active even with all four gates fully open.
+    deep = wheelbase_cost(q_mod, [1, 1, 1, 1])
+    assert wb_l.item() < 0.42
+    expected = 0.15 * (0.54 - wb_l).square() + 4 * (0.48 - wb_l).square() + 12 * (0.42 - wb_l).square()
+    torch.testing.assert_close(deep, 2 * expected)
+    grad = torch.autograd.grad(deep.sum(), q_tuck)[0]
+    assert (grad[:, mdp._fk_thigh[:2]] > 0).all() and (grad[:, mdp._fk_thigh[2:]] < 0).all()
+
+    # The same offset must be free on uneven terrain and when one side approaches an obstacle.
+    aligned = MDP(spec, cmd, default_q=default_q, cfg=RewardCfg(w_wheel_align=-60.0), terrain=t_eval)
+    def terrain_alignment(relief, obstacle):
+        state = (p[:1], R[:1], v[:1], w[:1], left, qd[:1])
+        scan = torch.zeros(1, TERRAIN_DIM)
+        scan[:, 0] = relief
+        gate = torch.tensor([[obstacle, 0.0, 0.0, 0.0]])
+        with patch.object(aligned, "compute_high_obs_gate", return_value=(gate * 0.14, gate)):
+            _, _, terms = aligned.reward(state, state, torch.tensor([100]), torch.zeros(1, 16),
+                                         torch.zeros(1, 16), relief_true=scan, terms=True)
+        return terms["wheel_align_pen"].item()
+
+    assert terrain_alignment(0.0, 0.0) < 0
+    assert terrain_alignment(0.06, 0.0) == terrain_alignment(0.0, 1.0) == 0.0
+
     # Feedforward high-threshold step-over gate: 0 on 5cm low_threshold (y=-6), >0.9 approaching 14cm high_threshold (y=0)
     p_low = torch.tensor([[1.60, -6.0, Z_STAND_DEFAULT]])
     p_hi = torch.tensor([[1.60, 0.0, Z_STAND_DEFAULT]])
@@ -1205,7 +1382,8 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
                 "a": torch.randn(4, spec.na),
                 "a_prev": torch.randn(4, spec.na),
                 "a_prev2": torch.randn(4, spec.na),
-                "a_back": torch.randn(4, 3),
+                "a_back": torch.full((4, 3), (step_i + 1) * mdp.dt),
+                "a_back_prev": torch.full((4, 3), step_i * mdp.dt),
                 "xi": torch.ones(4, mdp.xi_dim),
                 "r": torch.zeros(4),
                 "f": torch.full((4,), step_i, dtype=torch.long),
@@ -1222,6 +1400,10 @@ def test_mdp_wm_policy_bptt_and_buffer() -> None:
     aw = arch.sample(8)
     assert aw["relief"].shape == (8, 8, TERRAIN_DIM)
     st_s, st_h = buf.sample_starts(8, Hh)
+    # Linear acceleration ramp: the next measured transition has unit first-step jerk.
+    first_acc = buf.data["a_back"][st_s["f"], 0]
+    first_jerk = (first_acc - st_s["a_back_prev"]) / mdp.dt
+    torch.testing.assert_close(first_jerk, torch.ones_like(first_jerk))
     assert st_s["relief"].shape == (8, TERRAIN_DIM) and st_h["scan_obs"].shape == (8, Hh, TERRAIN_DIM)
     print(f"[PASS] mdp_wm_policy_bptt_and_buffer (enc={enc_grad:.2e}, scan={scan_grad:.2e}, dec={dec_grad:.2e})")
 
@@ -1375,6 +1557,8 @@ def main() -> None:
     test_spec_terrain_command_numpy()
     test_cross_module_parity()
     test_git_no_large_meshes()
+    test_pivot_control()
+    test_motion_metrics()
     test_mujoco_optional_smoke()
 
     if HAS_TORCH:

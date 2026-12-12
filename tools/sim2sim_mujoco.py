@@ -6,7 +6,7 @@ Zero PyTorch and zero Isaac Sim dependencies: uses only `mujoco`, `onnxruntime`,
 
 Exports:
   - `OnnxPolicyRunner`: hardware-ready, simulator-agnostic 50 Hz ONNX controller
-    supporting both LiDAR elevation-scan policies (`scan_dim > 0`, default 77) and
+    supporting both LiDAR elevation-scan policies (`scan_dim > 0`, default 91) and
     blind policies (`scan_dim == 0`), designed for direct reuse on the real Unitree
     B2-W onboard Jetson Orin NX / Unitree SDK2 loop.
   - `LidarElevationSim` & `LidarSimCfg`: realistic heading-frame 3D LiDAR + dual-D435i
@@ -39,6 +39,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import scipy.ndimage
 from PIL import Image, ImageDraw, ImageFont
+
+if __package__:
+    from .motion_metrics import motion_metrics, wheel_alignment
+    from .pivot_control import PIVOTS, PivotControl, WheelAlignment, pivot_checks
+else:
+    from motion_metrics import motion_metrics, wheel_alignment
+    from pivot_control import PIVOTS, PivotControl, WheelAlignment, pivot_checks
 
 try:
     import mujoco
@@ -100,11 +107,11 @@ _FOOTPRINT_OFFSETS: tuple[tuple[float, float], ...] = (
 class OnnxPolicyRunner:
     """Pure NumPy + ONNX Runtime policy wrapper matching SuperMimic B2-W training contract.
 
-    Supports both LiDAR height-scan policies (`scan_dim > 0`, default 77) and blind policies
+    Supports both LiDAR height-scan policies (`scan_dim > 0`, default 91) and blind policies
     (`scan_dim == 0`). Designed to drop directly into an onboard Jetson Orin NX / Unitree SDK2 loop.
     """
 
-    def __init__(self, onnx_path: str | Path, meta_path: str | Path | None = None):
+    def __init__(self, onnx_path: str | Path, meta_path: str | Path | None = None, *, wheel_align: bool = False):
         if ort is None:
             raise ImportError("onnxruntime is required for OnnxPolicyRunner (pip install onnxruntime).")
         self.onnx_path = Path(onnx_path)
@@ -221,6 +228,10 @@ class OnnxPolicyRunner:
         self.obs_hist = np.zeros((1, self.H, self.obs_dim), dtype=np.float32)
         self.a_prev = np.zeros(self.act_dim, dtype=np.float32)
         self.phi: float = 0.0
+        if wheel_align and not self._expects_scan:
+            raise ValueError("Wheel alignment requires a scan policy")
+        self.alignment = WheelAlignment(self.leg_names, self.wheel_names, self.scan_ny) if wheel_align else None
+        self.pivot: PivotControl | None = None
         self._initialized = False
 
     def reset(self) -> None:
@@ -228,7 +239,14 @@ class OnnxPolicyRunner:
         self.obs_hist.fill(0.0)
         self.a_prev.fill(0.0)
         self.phi = 0.0
+        self.pivot = None
+        if self.alignment is not None:
+            self.alignment.reset()
         self._initialized = False
+
+    def start_pivot(self) -> None:
+        """Enable pose feedback for this turn sequence. reset() restores the baseline."""
+        self.pivot = PivotControl(self.leg_names, self.wheel_names, self.scan_ny, CONTROL_DT, self.pivot_step_freq)
 
     def build_obs(
         self,
@@ -262,6 +280,9 @@ class OnnxPolicyRunner:
         g_b: np.ndarray,
         goal: np.ndarray,
         scan: np.ndarray | None = None,
+        phase_commands: np.ndarray | None = None,
+        heading: float | None = None,
+        xy: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Run one 50 Hz policy step.
 
@@ -274,15 +295,24 @@ class OnnxPolicyRunner:
             goal: (K*4,) flattened lookahead command `[vx, vy, wz, h_cmd] * K`
             scan: optional (scan_dim,) heading-frame local elevation scan relative to base ground [m]
                   (defaults to zeros if omitted on flat ground)
+            phase_commands: current and next command (2, 4) for Isaac-compatible gait timing
+            heading: measured yaw in radians after start_pivot()
+            xy: measured planar position in meters in the same frame as heading
         Returns:
             (a_clipped, q_leg_tgt, v_wheel_tgt)
         """
         goal_in = np.asarray(goal, dtype=np.float32).reshape(1, self.goal_dim)
         gait_phase = None
-        if self.use_gait_phase:
-            pg = compute_pivot_gate(float(goal_in[0, 0]), float(goal_in[0, 2]))
+        if self.pivot is not None:
+            if heading is None or xy is None or phase_commands is None:
+                raise ValueError("Pivot control requires heading, xy and phase_commands")
+            corrected, gait_phase = self.pivot.update(heading, float(phase_commands[0, 2]), goal_in.reshape(-1, 4), xy)
+            goal_in = corrected.reshape(1, -1)
+        elif self.use_gait_phase:
+            current, following = phase_commands if phase_commands is not None else (goal_in[0], goal_in[0])
+            pg = compute_pivot_gate(current[0], current[2])
             gait_phase = np.array([pg * math.sin(self.phi), pg * math.cos(self.phi)], dtype=np.float32)
-            if pg > 0.01:
+            if compute_pivot_gate(following[0], following[2]) > 0.01:
                 self.phi = (self.phi + 2.0 * math.pi * self.pivot_step_freq * CONTROL_DT) % (2.0 * math.pi)
             else:
                 self.phi = 0.0
@@ -306,7 +336,20 @@ class OnnxPolicyRunner:
                 scan_in = np.clip(scan_arr, -self.scan_clip, self.scan_clip).reshape(1, self.scan_dim)
             feed["scan"] = scan_in
 
+        if self.pivot is not None:
+            hist, target, grid = self.pivot.inputs(self.obs_hist, goal_in, feed.get("scan"))
+            feed["obs_hist"], feed["goal"] = hist, target
+            if grid is not None:
+                feed["scan"] = grid
         a = self.session.run(["action"], feed)[0][0]
+        if self.pivot is not None:
+            a = self.pivot.action(a)
+        elif self.alignment is not None and scan is not None:
+            weight = self.alignment.weight(feed["scan"], goal_in)
+            if weight > 0:
+                h, g, z = self.alignment.inputs(self.obs_hist, goal_in, feed["scan"])
+                mirrored = self.session.run(["action"], {"obs_hist": h, "goal": g, "scan": z})[0][0]
+                a = a + weight * (self.alignment.action(mirrored) - a)
         a = np.clip(a, -self.action_clip, self.action_clip).astype(np.float32)
         if not np.isfinite(a).all():
             raise RuntimeError("Non-finite policy action in ONNX inference")
@@ -1361,6 +1404,7 @@ def build_b2w_mjmodel(
     base_bid = int(model.body("base_link").id)
 
     info = {
+        "leg_limits": model.jnt_range[leg_jids],
         "leg_qadr": leg_qadr,
         "leg_vadr": leg_vadr,
         "whl_vadr": whl_vadr,
@@ -1706,11 +1750,13 @@ def run_suite_mujoco(
     frames_dir: Path | None = None,
     curves_path: Path | None = None,
     seed: int = 0,
+    pivot_control: bool = False,
+    check_pivots: bool = False,
 ) -> dict[str, Any]:
     """Run all deterministic scenarios in `suite` and return metrics matching Isaac Lab tools."""
     runner = env.runner
     terrain = env.terrain
-    clips = build_eval_commands(suite, runner.z_stand)
+    clips = pivot_checks(runner.z_stand, CONTROL_DT) if check_pivots else build_eval_commands(suite, runner.z_stand)
     lane_map = {name: xy for name, xy in (terrain.eval_lanes if terrain is not None else [])}
 
     delay_sub = max(0, min(int(round(delay_ms / (SIM_DT * 1000.0))), SUBSTEPS))
@@ -1761,12 +1807,17 @@ def run_suite_mujoco(
     curve_traces: dict[str, dict[str, list[float]]] = {}
     t_infer_ms: list[float] = []
 
+    follow_alpha = 1.0 - math.exp(-CONTROL_DT / 0.18)
     try:
         for c_idx, (cname, cmd_clip) in enumerate(clips):
             T = cmd_clip.shape[0]
             acc_ref = compute_ref_acc(cmd_clip, CONTROL_DT)
-            x0, y0 = lane_map.get(cname, (0.0, 0.0))
+            x0, y0 = lane_map.get("pivot_360" if check_pivots else cname, (0.0, 0.0))
             env.reset(x0=x0, y0=y0, lidar_seed=seed * 100 + c_idx)
+            if pivot_control and cname in PIVOTS:
+                runner.start_pivot()
+            if cam is not None:
+                cam.lookat[:] = [x0, y0, 0.50]
 
             a_prev_applied = np.zeros(runner.act_dim, dtype=np.float32)
             a_prev2 = np.zeros(runner.act_dim, dtype=np.float32)
@@ -1780,10 +1831,11 @@ def run_suite_mujoco(
             max_wb_m = 0.0
             final_x_m = float(x0)
             wlift_max_list, piv_lift_list = [], []
-            foot_bids = [
-                mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_BODY, f"{leg}_foot")
-                for leg in ("FL", "FR", "RL", "RR")
-            ]
+            wheel_ids = [env.model.geom(f"{leg}_wheel_collision").id for leg in ("FL", "FR", "RL", "RR")]
+            ground_id = env.model.geom("ground").id
+            poses = [(x0, y0, 0.0)]
+            wheelbases, wheel_xyz, clearances, margins, contacts = [], [], [], [], []
+            body_x = []
             wheel_sat_steps = 0
             tau_max = {"hip": 0.0, "thigh": 0.0, "calf": 0.0, "wheel": 0.0}
             tr_t, tr_vx, tr_vxc, tr_wz, tr_wzc, tr_az = [], [], [], [], [], []
@@ -1809,7 +1861,10 @@ def run_suite_mujoco(
                     goal = cmd_clip[idxs].reshape(-1)
 
                 t0 = time.perf_counter()
-                a_cur, _, _ = runner.infer(q_obs, qd_leg, qd_whl, w_obs, g_obs, goal, scan=scan)
+                a_cur, _, wheel_target = runner.infer(
+                    q_obs, qd_leg, qd_whl, w_obs, g_obs, goal, scan=scan,
+                    phase_commands=cmd_clip[step_i:step_i + 2], heading=math.atan2(R0[1, 0], R0[0, 0]), xy=p0[:2],
+                )
                 t_infer_ms.append((time.perf_counter() - t0) * 1000.0)
 
                 # Periodic planar +/-0.40 m/s velocity impulses
@@ -1821,10 +1876,11 @@ def run_suite_mujoco(
                 tu = env.step_control(a_cur, a_prev_applied, delay_sub=delay_sub, push_dv=push_dv)
                 for tk in tau_max:
                     tau_max[tk] = max(tau_max[tk], tu[tk])
-                if tu["wheel"] >= 0.98:
-                    wheel_sat_steps += 1
-
                 s1 = env.read_state()
+                # Same end-of-control-step PD estimate as Isaac. Keep substep peaks in tau_util.
+                wheel_effort = runner.kd_wheel * np.abs(wheel_target - s1["qd_whl"])
+                if wheel_effort.max() >= 0.98 * runner.effort_limit_wheel:
+                    wheel_sat_steps += 1
                 p1, R1, v1, wb1, ww1, q1 = s1["p"], s1["R"], s1["v"], s1["w_b"], s1["w_w"], s1["q_leg"]
 
                 # Exact heading-frame velocity & analytic arm-mount acceleration matching supermimic_b2w/mdp.py
@@ -1864,14 +1920,33 @@ def run_suite_mujoco(
                 min_wb_m = min(min_wb_m, min(wb_l, wb_r))
                 max_wb_m = max(max_wb_m, max(wb_l, wb_r))
                 final_x_m = float(p1[0])
-                foot_clrs = []
-                for fbid in foot_bids:
-                    if fbid >= 0:
-                        fp = env.data.xpos[fbid]
-                        fh = terrain.height(float(fp[0]), float(fp[1])) if terrain is not None else 0.0
-                        foot_clrs.append(max(0.0, float(fp[2]) - 0.1129 - fh) * 100.0)
-                step_wlift_max = max(foot_clrs) if foot_clrs else 0.0
+                poses.append((p1[0], p1[1], math.atan2(fy, fx)))
+                wheelbases.append((wb_l, wb_r))
+                lo, hi = env.info["leg_limits"].T
+                margin = np.minimum(q1 - lo, hi - q1)[runner.leg_triplets]
+                margins.append(margin.reshape(2, 2, 3).min(axis=(0, 2)))
+                # Cylinder centers include the lateral offset from the foot body origin.
+                xyz = env.data.geom_xpos[wheel_ids]
+                wheel_xyz.append(xyz)
+                body_x.append((xyz - p1) @ R1[:, 0])
+                axis_z = env.data.geom_xmat[wheel_ids, 8]
+                radius_z = 0.1129 * np.sqrt(np.maximum(1.0 - axis_z**2, 1e-6)) + 0.025 * np.abs(axis_z)
+                ground_z = terrain.height_batch(xyz[:, :2]) if terrain is not None else 0.0
+                foot_clrs = np.maximum(xyz[:, 2] - radius_z - ground_z, 0.0) * 100.0
+                clearances.append(foot_clrs)
+                step_wlift_max = float(foot_clrs.max())
                 wlift_max_list.append(step_wlift_max)
+                if cname in PIVOTS:
+                    normal = np.zeros(4)
+                    wrench = np.empty(6)
+                    for idx, contact in enumerate(env.data.contact):
+                        if contact.efc_address < 0 or ground_id not in contact.geom:
+                            continue
+                        gid = int(contact.geom[0] if contact.geom[1] == ground_id else contact.geom[1])
+                        if gid in wheel_ids:
+                            mujoco.mj_contactForce(env.model, env.data, idx, wrench)
+                            normal[wheel_ids.index(gid)] += wrench[0]
+                    contacts.append(normal > 1.0)
                 sym_sq = 0.25 * (
                     (th_q[0] - th_q[1]) ** 2 + (th_q[2] - th_q[3]) ** 2
                     + (ca_q[0] - ca_q[1]) ** 2 + (ca_q[2] - ca_q[3]) ** 2
@@ -1920,12 +1995,17 @@ def run_suite_mujoco(
                 tr_zm_ref.append(z_mount_ref)
                 tr_z_rigid.append(z_rigid)
 
+                # Follow at control rate, keeping the camera level over short obstacles.
+                if cam is not None and cname not in PIVOTS:
+                    cam.lookat[:2] += follow_alpha * (p1[:2] - cam.lookat[:2])
+                    if suite == "playground_diversity":
+                        cam.lookat[2] += follow_alpha * (hs + 0.50 - cam.lookat[2])
+
                 # Video / keyframe capture
                 want_frame = (writer is not None and step_i % 2 == 0) or (
                     frames_dir is not None and keyframe_steps.get(cname) == step_i
                 )
                 if want_frame and renderer is not None and cam is not None:
-                    cam.lookat[:] = [float(p1[0]), float(p1[1]), hg + 0.50]
                     renderer.update_scene(env.data, camera=cam)
                     rgb = renderer.render()
                     scan_tag = f"LiDAR({runner.scan_dim}pt)" if runner.scan_dim > 0 else "Blind"
@@ -1951,7 +2031,11 @@ def run_suite_mujoco(
             steady_az_rms = float(np.sqrt(np.mean(np.square(az_arr[25:])))) if len(az_arr) > 25 else az_rms
             a_err_rms = float(np.sqrt(np.mean(np.square(ab_errs))))
             a_p95 = float(np.percentile(ab_norms, 95))
+            motion = motion_metrics(cname, CONTROL_DT, poses, cmd_clip[1:, 2], az_arr,
+                                    wheelbases, wheel_xyz, clearances, margins, contacts)
             per_clip[cname] = {
+                "wheel_alignment": wheel_alignment(body_x),
+                "motion": motion,
                 "vx_rmse": float(np.sqrt(np.mean(np.square(vx_e_arr)))),
                 "vx_std": float(np.std(vx_e_arr)),
                 "vx_drop_max": float(max(vx_drops)) if vx_drops else 0.0,
@@ -2051,7 +2135,9 @@ def run_suite_mujoco(
     if curves_path is not None:
         _plot_eval_curves(clips, curve_traces, per_clip, overall, label, curves_path)
 
-    return {"per_clip": per_clip, "_overall": overall}
+    return {"per_clip": per_clip, "_overall": overall,
+            "_meta": {"pivot_control": pivot_control, "pivot_checks": check_pivots,
+                      "wheel_align": runner.alignment is not None}}
 
 
 # ---------------------------------------------------------------------------
@@ -2183,6 +2269,7 @@ def run_interactive_viewer(
     scan_mode: str,
     delay_ms: float,
     scenario_idx: int = 1,
+    pivot_control: bool = False,
 ) -> None:
     if mujoco is None:
         raise ImportError("mujoco is required for --mode viewer.")
@@ -2214,13 +2301,16 @@ def run_interactive_viewer(
         with mjviewer.launch_passive(env.model, env.data) as v:
             while v.is_running():
                 t0 = time.perf_counter()
+                if step_i == 0 and pivot_control and cname in PIVOTS:
+                    runner.start_pivot()
                 s0 = env.read_state()
                 scan = env.sample_scan(s0["p"], s0["R"])
                 idxs = np.minimum(step_i + 1 + np.arange(runner.K), len(cmd_clip) - 1)
                 a_cur, _, _ = runner.infer(
                     s0["q_leg"], s0["qd_leg"], s0["qd_whl"],
                     s0["w_b"].astype(np.float32), s0["g_b"],
-                    cmd_clip[idxs].reshape(-1), scan=scan,
+                    cmd_clip[idxs].reshape(-1), scan=scan, phase_commands=cmd_clip[step_i:step_i + 2],
+                    heading=math.atan2(s0["R"][1, 0], s0["R"][0, 0]), xy=s0["p"][:2],
                 )
                 env.step_control(a_cur, a_prev, delay_sub=delay_sub)
                 a_prev = a_cur
@@ -2260,16 +2350,21 @@ def main() -> None:
     parser.add_argument("--video", type=int, default=1, choices=[0, 1])
     parser.add_argument("--out_dir", type=str, default=str(REPO / "eval_sim2sim_mujoco"))
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--wheel_align", action="store_true", help="Blend mirrored actions on flat straight travel")
+    parser.add_argument("--pivot_control", action="store_true", help="Use pose feedback and symmetry on in-place pivots")
+    parser.add_argument("--pivot_checks", action="store_true", help="Run reverse, 90-degree and stop/reverse checks")
     args = parser.parse_args()
+    if args.pivot_checks and (args.mode != "single" or args.terrain != "eval_b2w"):
+        parser.error("--pivot_checks requires --mode single --terrain eval_b2w")
 
     xml_path = Path(args.xml)
-    runner = OnnxPolicyRunner(args.onnx, args.meta)
+    runner = OnnxPolicyRunner(args.onnx, args.meta, wheel_align=args.wheel_align)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.mode == "viewer":
         run_interactive_viewer(
-            runner, xml_path, args.terrain, args.terrain_scale, args.scan_mode, args.delay_ms, args.scenario
+            runner, xml_path, args.terrain, args.terrain_scale, args.scan_mode, args.delay_ms, args.scenario, args.pivot_control
         )
         return
 
@@ -2294,6 +2389,7 @@ def main() -> None:
             res = run_suite_mujoco(
                 env,
                 args.terrain,
+                pivot_control=args.pivot_control, check_pivots=args.pivot_checks,
                 delay_ms=args.delay_ms,
                 label=args.label,
                 record_video=(out_dir / "eval_video.mp4") if args.video else None,
@@ -2369,6 +2465,7 @@ def main() -> None:
         res_b2w = run_suite_mujoco(
             env_b2w,
             "eval_b2w",
+            pivot_control=args.pivot_control,
             label=f"{args.label} (MuJoCo eval_b2w)",
             record_video=(out_dir / "eval_video.mp4") if args.video else None,
             frames_dir=(out_dir / "frames") if args.video else None,
@@ -2410,7 +2507,7 @@ def main() -> None:
         delay_sweep: dict[str, dict[str, Any]] = {}
         print("[sim2sim] === 0-20 ms Latency Sweep (MuJoCo eval_b2w s=1.0) ===", flush=True)
         for d_ms in (0.0, 5.0, 10.0, 15.0, 20.0):
-            r_d = run_suite_mujoco(env_b2w, "eval_b2w", delay_ms=d_ms, seed=args.seed)
+            r_d = run_suite_mujoco(env_b2w, "eval_b2w", delay_ms=d_ms, seed=args.seed, pivot_control=args.pivot_control)
             od = r_d["_overall"]
             delay_sweep[f"{int(d_ms)}ms"] = od
             print(
@@ -2446,6 +2543,7 @@ def main() -> None:
             r_sc = run_suite_mujoco(
                 env_sc,
                 "eval_b2w",
+                pivot_control=args.pivot_control,
                 delay_ms=sc["delay_ms"],
                 const_goal=sc["const_goal"],
                 sensor_bias=sc["bias"],

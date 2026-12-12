@@ -375,6 +375,7 @@ def make_world(
     use_armature: bool = True,
     urdf_path: str | None = None,
     prefer_primitive: bool = False,
+    wheel_contacts: bool = False,
 ):
     robot_cfg = make_b2w_robot_cfg(
         kp_hip=kp_hip,
@@ -403,18 +404,22 @@ def make_world(
             ),
         )
         _bind_terrain_vertex_color_material("/World/ground/mesh")
-    scene = InteractiveScene(
-        make_scene_cfg(
-            num_envs,
-            robot_cfg,
-            env_spacing=env_spacing,
-            friction=friction,
-            use_ground_plane=(terrain is None),
-            friction_combine=friction_combine,
-            restitution=restitution,
-            restitution_combine=restitution_combine,
-        )
+    scene_cfg = make_scene_cfg(
+        num_envs,
+        robot_cfg,
+        env_spacing=env_spacing,
+        friction=friction,
+        use_ground_plane=(terrain is None),
+        friction_combine=friction_combine,
+        restitution=restitution,
+        restitution_combine=restitution_combine,
     )
+    if wheel_contacts:
+        from isaaclab.sensors import ContactSensorCfg
+
+        scene_cfg.robot.spawn.activate_contact_sensors = True
+        scene_cfg.wheel_contacts = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*_foot")
+    scene = InteractiveScene(scene_cfg)
     sim.reset()
     return sim, scene, scene["robot"]
 
@@ -1326,6 +1331,7 @@ class B2WSim:
             "a": a.clone(),
             "a_prev": a_prev,
             "a_prev2": a_prev2,
+            "a_back_prev": a_back_prev,
             "a_back": a_back_h.detach().clone(),
             "xi": xi,
             "f": f,
