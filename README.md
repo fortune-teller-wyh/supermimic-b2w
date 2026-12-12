@@ -11,6 +11,14 @@ Unlike generic velocity-tracking controllers, Stage 1 trains a **91-point LiDAR 
 
 ---
 
+## V4.4 · 平地行进间转向与背部稳定性
+
+V4.4 将内外侧步长差、轮速差和预测补偿结合，用于平地前进中的转向。当前仅完成仿真验证，未做实机测试。
+
+在 MuJoCo 平地仿真中，前进速度指令为 0.8 m/s，10 档半径覆盖 0.8–20 m，每档各测一次左转和右转。20 条圆弧的轨迹误差 RMS 平均为 **1.08 cm**，背部测点垂直位移峰峰值平均为 **1.90 mm**，垂直 Jerk RMS 平均为 **3.49 m/s³**。
+
+[观看或下载演示视频](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v4.4.0/B2W-V4.4-Jerk.mp4) · [完整复现包](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v4.4.0/B2W-V4.4-Jerk-code.zip) · [复现指南](b2w_v44/README.md) · [逐项结果](verified/main.json)
+
 ## Stage 1 V4 · 轮腿协同控制与背部稳定性
 
 [复现指南](b2w_v4/README.md) · [地形实测对比](b2w_v4/results/terrain.md) · [60 秒演示](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v4.0.0/B2W-V4-60s.mp4) · [完整视频](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v4.0.0/B2W-V4.mp4) · [ONNX 权重](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v4.0.0/ckpt_000400.onnx)
