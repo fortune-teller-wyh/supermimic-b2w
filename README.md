@@ -11,6 +11,18 @@ Unlike generic velocity-tracking controllers, Stage 1 trains a **91-point LiDAR 
 
 ---
 
+## v8PRO · 500 Hz Real2Sim 真机适配与轮腿平滑控制（最新）
+
+`v8PRO` 是针对宇树 B2-W 真机 500 Hz 底层控制环（腿部 `Kp=1000 / Kd=10`、轮毂速度 PD `Kp=0 / Kd=10`、实测轮毂静摩擦与重心偏置）进行全栈代码与模型审计后推出的最新实机适配版本，一次性修复了 10 项核心缺陷：
+
+- **消除低速静摩擦拖尾与直行 3.56 Hz 小碎步**：在 500 Hz Real2Sim 22 场景 × 4 工况基准中实现 **88/88 全通过（0 失败）**；低速直行速度跟踪比 `0.871 → 0.985`、速度误差 RMSE `0.0804 → 0.0054 m/s`（**14.9× 改善**），小腿抖动峰峰值 `0.1549 → 0.0220 rad`（**7.0× 更平顺**），四轮同时接地率 `94.98% → 100.0%`。
+- **全速域双向预测与原地转向闭环**：重训 500 Hz `kd=10` 延迟前瞻头 `ForecastV8`、双向低速 `PredictV8`/`HeightV8` 与低速/倒车航向补偿器；发送端新增 `PivotScheduler`（`--pivot-mode auto`），`skid_turn_wz_rmse` 由 `0.3492 → 0.0545 rad/s`（**6.4×**），`turn_tilt_max` 由 `5.62° → 2.74°`，且在 15 个 Pivot + 复杂地形 500 Hz Real2Sim 场景 **15/15 全通过**。
+- **高平顺真机 500 Hz Plan-A 交接与安全硬化**：统一 `monotonic_ns` 时钟、零 `pickle` 500 Hz 编码、双向轮速平滑斜坡、默认 `--wheel-kd 10.0` / `--teleop-vy 0.0`、以及 `run_safe_return` 实时倾角监控；Plan-A 站立交接峰值力矩跳变仅 **`0.351 N·m`**（RC6 为 `1.69 N·m`），CPU ONNX Runtime 单步延迟仅 **`0.119 ms` p50**。
+
+![B2-W v8PRO vs V5 RC6 500 Hz Real2Sim 对比曲线](b2w_v8pro/results/v8pro_vs_rc6_curves.png)
+
+[观看或下载演示视频](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v8PRO/B2W-v8PRO-Real2Sim.mp4) · [下载 ONNX 权重 (`v8pro.onnx`)](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v8PRO/v8pro.onnx) · [500 Hz 现场部署包](https://github.com/fortune-teller-wyh/supermimic-b2w/releases/download/v8PRO/B2W-v8PRO-Field-Deploy-500Hz.zip) · [v8PRO 详细文档与上机指南](b2w_v8pro/README.md) · [Real2Sim 逐项结果](b2w_v8pro/results/real2sim_v8pro_vs_rc6.json)
+
 ## V4.4 · 平地行进间转向与背部稳定性
 
 V4.4 将内外侧步长差、轮速差和预测补偿结合，用于平地前进中的转向。当前仅完成仿真验证，未做实机测试。
@@ -72,6 +84,8 @@ Every asset in [`assets/`](assets/) is audited directly against official [`unitr
 
 ```text
 supermimic-b2w/
+├── b2w_v8pro/              # v8PRO 500 Hz Real2Sim teacher, training, benchmark & hardened deploy_500hz stack
+├── b2w_v44/                # V4.4 flat turning controller & reproduction scripts
 ├── b2w_v4/                 # V4 controller, scenarios, replay and measured results
 ├── assets/
 │   ├── b2w_urdf/               # Official-aligned b2w_description.urdf & b2w_primitive.urdf
@@ -273,7 +287,7 @@ Trained on a single RTX 5090 (`7,000` iters `b2w_scan_v3` + `2,000`-iter warm-st
 - [x] **Stage 1 — Bare B2-W LiDAR-Scan Smooth-Mount Locomotion (Isaac Lab + MuJoCo Sim2Sim)**:
   - Completed 91-pt wheel-aligned asymmetric LiDAR-Scan + agile compliant suspension + feedforward 14 cm step-over (`b2w_scan_v31`), verified true leg lifting over 14 cm thresholds (`13.65 cm` lift, `x_end = 6.29–6.36 m`), `16.1°` independent L/R leg decoupling on 8 cm split-level gravel (`tilt = 1.51–1.75°`, `az = 0.152 m/s²`), ultra-flat 360° turning (`tilt = 0.60°`), and **`0.207 m/s²`** unseen `playground_diversity` smoothness with **100% survival** across every Isaac Lab 2.3 and zero-shot MuJoCo 4.1 suite and stress condition.
 - [ ] **Stage 2 — Bare B2-W Real Hardware Bring-Up**:
-  - Deploy `ckpt_*.onnx` + `OnnxPolicyRunner` on the onboard Jetson Orin NX with Unitree SDK2 low-level motor control and live 32-line LiDAR + dual D435i elevation mapping over indoor thresholds, ramps, and outdoor gravel.
+  - Completed first hardware standing handover, 500 Hz ZMQ bus bring-up, IMU/friction Real2Sim identification, and **`v8PRO`** full-stack upgrade (`b2w_v8pro/` — 88/88 500 Hz Real2Sim PASS, 15/15 Pivot+Terrain PASS, `0.351 N·m` handover delta, hardened 500 Hz teleop sender). Next: on-site `v8PRO` field rollout and live 32-line LiDAR + dual D435i elevation mapping over indoor thresholds, ramps, and outdoor gravel.
 - [ ] **Stage 3 — Full B2-W + `b2w_mount` Console + Kinova Gen3 Whole-Body Stabilization**:
   - Integrate the full `b2w_mount` electronics console and Kinova Gen3 7-DoF manipulator URDF/MJCF across multiple arm poses/configurations, extending smooth-mount base locomotion to whole-body mobile manipulation stabilization.
 

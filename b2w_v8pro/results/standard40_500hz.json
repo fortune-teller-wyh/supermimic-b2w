@@ -1,0 +1,42 @@
+{
+  "v8PRO": {
+    "model": "/home/intern/Yuhan-Wang/supermimic_b2w/b2w_v8pro/v8pro.onnx",
+    "wheel_kd": 10.0,
+    "scenarios": 40,
+    "failed": [
+      "route_180"
+    ],
+    "arcs_finished": 20,
+    "mean_of_finished_arcs": {
+      "path_cm": 4.8879,
+      "height_mm": 3.9012,
+      "jerk50": 4.8127,
+      "yaw_rate_rmse": 0.0502
+    },
+    "worst_arc": {
+      "path_cm": 6.6481,
+      "height_mm": 8.2716,
+      "jerk50": 10.9132
+    }
+  },
+  "RC6": {
+    "model": "/home/intern/Yuhan-Wang/supermimic_b2w/v5/field/rc6.onnx",
+    "wheel_kd": 10.0,
+    "scenarios": 40,
+    "failed": [
+      "route_90"
+    ],
+    "arcs_finished": 20,
+    "mean_of_finished_arcs": {
+      "path_cm": 7.8575,
+      "height_mm": 12.0654,
+      "jerk50": 11.1747,
+      "yaw_rate_rmse": 0.1117
+    },
+    "worst_arc": {
+      "path_cm": 12.6249,
+      "height_mm": 14.7057,
+      "jerk50": 18.6735
+    }
+  }
+}

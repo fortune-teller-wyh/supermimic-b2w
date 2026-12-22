@@ -1,0 +1,119 @@
+{
+  "sha256": "ed8471b815ca1e5b1285aca69c3dfd9618e6d5b3c837cf45befed1b91f89baf6",
+  "handover": {
+    "failed": false,
+    "first_delta_nm": 0.0,
+    "max_handover_delta_nm": 0.351,
+    "handover_tilt_deg": 0.97,
+    "motion_tilt_deg": 1.7,
+    "handover_min_touch": 4,
+    "forward_m": 0.778
+  },
+  "pivot_terrain_real2sim": [
+    {
+      "name": "pivot_360",
+      "failed": false,
+      "frames": 649,
+      "total": 649,
+      "max_tilt_deg": 2.89
+    },
+    {
+      "name": "pivot_90",
+      "failed": false,
+      "frames": 335,
+      "total": 335,
+      "max_tilt_deg": 2.89
+    },
+    {
+      "name": "pivot_switch",
+      "failed": false,
+      "frames": 819,
+      "total": 819,
+      "max_tilt_deg": 2.89
+    },
+    {
+      "name": "pivot_reverse",
+      "failed": false,
+      "frames": 649,
+      "total": 649,
+      "max_tilt_deg": 3.82
+    },
+    {
+      "name": "route_90",
+      "failed": false,
+      "frames": 690,
+      "total": 690,
+      "max_tilt_deg": 20.31
+    },
+    {
+      "name": "route_180",
+      "failed": false,
+      "frames": 830,
+      "total": 830,
+      "max_tilt_deg": 20.32
+    },
+    {
+      "name": "low_threshold",
+      "failed": false,
+      "frames": 649,
+      "total": 649,
+      "max_tilt_deg": 8.14
+    },
+    {
+      "name": "high_threshold",
+      "failed": false,
+      "frames": 649,
+      "total": 649,
+      "max_tilt_deg": 12.05
+    },
+    {
+      "name": "asym_gravel",
+      "failed": false,
+      "frames": 884,
+      "total": 884,
+      "max_tilt_deg": 9.21
+    },
+    {
+      "name": "steps_updown",
+      "failed": false,
+      "frames": 879,
+      "total": 879,
+      "max_tilt_deg": 16.63
+    },
+    {
+      "name": "gravel_ramp_9deg",
+      "failed": false,
+      "frames": 949,
+      "total": 949,
+      "max_tilt_deg": 7.11
+    },
+    {
+      "name": "discrete_bumps",
+      "failed": false,
+      "frames": 799,
+      "total": 799,
+      "max_tilt_deg": 6.47
+    },
+    {
+      "name": "double_oblique_curbs",
+      "failed": false,
+      "frames": 799,
+      "total": 799,
+      "max_tilt_deg": 7.28
+    },
+    {
+      "name": "compound_waves_bumps",
+      "failed": false,
+      "frames": 779,
+      "total": 779,
+      "max_tilt_deg": 8.42
+    },
+    {
+      "name": "flat_fwd_bwd",
+      "failed": false,
+      "frames": 649,
+      "total": 649,
+      "max_tilt_deg": 11.68
+    }
+  ]
+}

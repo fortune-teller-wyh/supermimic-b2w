@@ -30,7 +30,7 @@ import xml.etree.ElementTree as ET
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import matplotlib
 
@@ -1110,9 +1110,12 @@ def build_b2w_mjmodel(
     contact_solref: str = "0.012 1.0",
     contact_solimp: str = "0.95 0.99 0.001",
     payload_kg: float = 0.0,
+    com_x_m: float = 0.0,
     com_z_m: float = 0.0,
     joint_frictionloss: float | None = None,
     joint_armature: float | None = None,
+    wheel_frictionloss: float | Sequence[float] | None = None,
+    wheel_damping: float | Sequence[float] | None = None,
     tex_tmp_dir: Path | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Build a 400 Hz physics-aligned MuJoCo MjModel for Unitree B2-W.
@@ -1249,16 +1252,17 @@ def build_b2w_mjmodel(
             if joint_armature is not None:
                 j.set("armature", f"{joint_armature:.4f}")
 
-    # Optional base payload mass + vertical CoM shift + proportional inertia scaling
+    # Optional base payload mass + longitudinal/vertical CoM shift + proportional inertia scaling
     base_body = world.find("body[@name='base_link']")
     if base_body is None:
         raise RuntimeError(f"Expected <body name='base_link'> in {used_xml}")
-    if abs(payload_kg) > 1e-6 or abs(com_z_m) > 1e-6:
+    if abs(payload_kg) > 1e-6 or abs(com_x_m) > 1e-6 or abs(com_z_m) > 1e-6:
         inert = base_body.find("inertial")
         m0 = float(inert.get("mass"))
         m1 = max(5.0, m0 + float(payload_kg))
         scale_i = m1 / m0
         pos = [float(x) for x in inert.get("pos").split()]
+        pos[0] += float(com_x_m)
         pos[2] += float(com_z_m)
         di = [float(x) * scale_i for x in inert.get("diaginertia").split()]
         inert.set("mass", f"{m1:.6f}")
@@ -1403,6 +1407,13 @@ def build_b2w_mjmodel(
     whl_act = np.array([model.actuator(f"tau_{n}").id for n in whl_mj_names], dtype=np.int32)
     base_bid = int(model.body("base_link").id)
 
+    if wheel_frictionloss is not None:
+        wf = np.broadcast_to(np.asarray(wheel_frictionloss, dtype=np.float64), (len(whl_vadr),))
+        model.dof_frictionloss[whl_vadr] = wf
+    if wheel_damping is not None:
+        wd = np.broadcast_to(np.asarray(wheel_damping, dtype=np.float64), (len(whl_vadr),))
+        model.dof_damping[whl_vadr] = wd
+
     info = {
         "leg_limits": model.jnt_range[leg_jids],
         "leg_qadr": leg_qadr,
@@ -1430,14 +1441,20 @@ class B2WMuJoCoEnv:
         contact_solref: str = "0.012 1.0",
         contact_solimp: str = "0.95 0.99 0.001",
         payload_kg: float = 0.0,
+        com_x_m: float = 0.0,
         com_z_m: float = 0.0,
         joint_frictionloss: float | None = None,
         joint_armature: float | None = None,
+        wheel_frictionloss: float | Sequence[float] | None = None,
+        wheel_damping: float | Sequence[float] | None = None,
+        kd_wheel: float | None = None,
         lidar_cfg: LidarSimCfg | None = None,
         tex_tmp_dir: Path | None = None,
         seed: int = 0,
     ):
         self.runner = runner
+        if kd_wheel is not None:
+            self.runner.kd_wheel = float(kd_wheel)
         self.terrain = terrain
         self._own_tmp: tempfile.TemporaryDirectory[str] | None = None
         if tex_tmp_dir is None and terrain is not None:
@@ -1452,9 +1469,12 @@ class B2WMuJoCoEnv:
             contact_solref=contact_solref,
             contact_solimp=contact_solimp,
             payload_kg=payload_kg,
+            com_x_m=com_x_m,
             com_z_m=com_z_m,
             joint_frictionloss=joint_frictionloss,
             joint_armature=joint_armature,
+            wheel_frictionloss=wheel_frictionloss,
+            wheel_damping=wheel_damping,
             tex_tmp_dir=tex_tmp_dir,
         )
         self.data = mujoco.MjData(self.model)

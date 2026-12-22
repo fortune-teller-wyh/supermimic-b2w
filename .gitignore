@@ -10,13 +10,14 @@ __pycache__/
 *.o
 tools/isaac-vkclamp/conf/
 
-# Checkpoints, ONNX weights, and raw videos (curated eval_*/eval_video.mp4 allowed)
+# Checkpoints, ONNX weights, and raw videos (curated eval_*/eval_video.mp4 allowed; release weights via GitHub Releases)
 *.pt
 *.pth
 *.onnx
 *.mp4
 *.avi
 !eval_*/eval_video.mp4
+b2w_v8pro/work/
 
 # Training runs: keep lightweight CSV/JSON metadata, ignore checkpoints & temp files
 logs/*
